@@ -69,6 +69,18 @@ baked at `chezmoi init` time — hosts must re-init to pick up changes.
 
 `is_ci` is also derived (from the runtime `CI` env var, true when `chezmoi init` runs under GitHub Actions) and is used in `.chezmoiignore` to skip decrypt-dependent targets that CI has no age identity to render.
 
+### Multiple hosts and desktops
+
+These dotfiles and their set-up automation run on every Linux distribution and
+desktop in use (KDE, GNOME, Hyprland, Niri). A change must work on each:
+
+- When a script or config does something one distro or desktop does
+  differently, port its intent to each target instead of dropping it where it
+  does not apply as written.
+- Install an app's config only on hosts where the app is installed. Gate it in
+  `.chezmoiignore` on `lookPath`, as the `hx` / `nano` / `nvim` entries do,
+  rather than on a host flag.
+
 ## Standard Env Vars
 
 Canonical source of truth: `.chezmoidata.yaml` (hostnames, paths, git repo list, editor/pager/browser/terminal chains, age public key, weather city). Chezmoi loads this automatically; values are available in any `.tmpl` as `.hostnames.*`, `.paths.*`, `.editors.*`, `.pagers`, `.browsers`, `.terminals`, `.age.*`, `.weather.*`.
