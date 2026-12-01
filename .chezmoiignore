@@ -4,7 +4,6 @@ TODO
 age.key.ENCRYPTED
 docs
 {{- /* Repo tooling, not target state. */}}
-justfile
 renovate.json5
 
 {{- /*
