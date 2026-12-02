@@ -6,10 +6,11 @@
 # work routing domains and drop tun0 as a default DNS route, so only work names
 # reach the work resolver and everything else uses the active network's DNS.
 #
-# The list includes `~elb.amazonaws.com`: internal work names CNAME to internal
-# ELB names, and those chases must stay on the VPN resolver because some
-# networks' resolvers (AT&T residential gateways) strip A records pointing into
-# RFC 1918 space.
+# The list includes `~amazonaws.com`: internal work names CNAME to private AWS
+# endpoint names (ELB, RDS, ...), and those chases must stay on the VPN resolver
+# because some networks' resolvers (AT&T residential gateways) strip A records
+# pointing into RFC 1918 space. AWS is used only for work, so routing every AWS
+# name to the work resolver loses nothing.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -27,9 +28,6 @@ readonly -a WORK_DOMAINS=(
 # The AWS client's catch-all routing domain; its arrival marks the client's push
 # as complete, and it is what this script removes.
 readonly CATCH_ALL='~.'
-# Broader than the `~elb.amazonaws.com` in WORK_DOMAINS: it would send all AWS
-# lookups, public ones included, to the work resolver, so it is dropped if present.
-readonly LEGACY_DOMAIN='~amazonaws.com'
 # Up to ~5s of polling at 0.1s intervals.
 readonly MAX_ATTEMPTS=50
 
@@ -118,11 +116,11 @@ function main() {
     mapfile -t domains < <(read_domains)
   done
 
-  # Keep what the client pushed (search domains), minus the catch-all, the
-  # legacy domain and anything re-added below; then append the work list.
+  # Keep what the client pushed (search domains), minus the catch-all and
+  # anything re-added below; then append the work list.
   local -a new_domains=()
   for domain in "${domains[@]}"; do
-    if [[ "${domain}" == "${CATCH_ALL}" || "${domain}" == "${LEGACY_DOMAIN}" ]] \
+    if [[ "${domain}" == "${CATCH_ALL}" ]] \
       || contains "${domain}" "${WORK_DOMAINS[@]}"; then
       continue
     fi
