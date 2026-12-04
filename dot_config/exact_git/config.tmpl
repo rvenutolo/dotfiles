@@ -42,6 +42,16 @@
   untrackedCache = true
   whitespace = space-before-tab,-indent-with-non-tab,trailing-space
 
+{{ if lookPath "gh" -}}
+# gh answers for every host it is logged into, so HTTPS git to those hosts
+# never falls back to $SSH_ASKPASS, which can save a mistyped answer in the
+# keyring.
+# The empty entry drops helpers set at system level.
+[credential]
+  helper =
+  helper = !gh auth git-credential
+
+{{ end -}}
 [diff]
   algorithm = histogram
   colorMoved = plain
