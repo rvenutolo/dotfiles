@@ -11,7 +11,7 @@
 # Excluding them is also a safety measure: the hook's upstream default args are
 # --write-changes, and a spell-checker "correcting" ciphertext corrupts it
 # irrecoverably. The hook overrides those args, but the glob is the backstop.
-extend-exclude = ["*.age"]
+extend-exclude = ["*.age", "encrypted_*"]
 
 [default.extend-words]
 # Real vim motion (visual-select inner word), in exact_nvim/init.vim.

@@ -542,10 +542,13 @@ The `typos` hook carries two settings that must not be removed:
   renamed `extra-substituters` to `extra-substitutes` in two Nix configs,
   rewrote a real domain in a `WebFetch` permission, renamed the Siduction
   distro in neofetch's table, and inserted a character into age ciphertext.
-- **`exclude: '\.age$'`** — the `files.extend-exclude` glob in `.typos.toml`
-  applies only while typos *walks* a tree, and pre-commit passes filenames
-  explicitly, which bypasses the walk. The glob stays as the backstop for
-  direct CLI runs; the hook-level exclude is what actually takes effect.
+- **`exclude: '(^|/)encrypted_[^/]*$|\.age$'`** — skips all age ciphertext,
+  matched by chezmoi's `encrypted_` prefix as well as the `.age` suffix,
+  because the `exact_git/encrypted_*.private.tmpl` files carry no `.age`. The
+  `files.extend-exclude` globs in `.typos.toml` apply only while typos *walks*
+  a tree, and pre-commit passes filenames explicitly, which bypasses the walk.
+  The globs stay as the backstop for direct CLI runs; the hook-level exclude is
+  what actually takes effect.
 
 Use hook id `typos` (a prebuilt binary), never `typos-src` (compiles from
 source). Word exceptions live in `.typos.toml`, named with a leading dot so
