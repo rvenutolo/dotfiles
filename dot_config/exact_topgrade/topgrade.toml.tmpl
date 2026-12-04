@@ -18,11 +18,12 @@ pre_sudo = true
 # disable = ["system", "emacs"]
 
 disable = [
-  # The built-in step runs `claude` through the wrapper script, which derives
-  # the profile from PWD — so only the personal profile ever got plugin
-  # updates. Replaced by the claude-plugins-update custom command below,
-  # which updates every profile. The claude_code (self-update) step stays:
-  # the binary is shared, so profile selection is irrelevant there.
+  # The built-in step runs the real `claude` binary with whatever
+  # CLAUDE_CONFIG_DIR topgrade inherits — normally none, so it would update
+  # only the default ~/.claude and neither profile. Replaced by the
+  # claude-plugins-update custom command below, which updates every profile.
+  # The claude_code (self-update) step stays: the binary is shared, so
+  # profile selection is irrelevant there.
   "claude_code_plugins",
   "gcloud",
   "helix",
@@ -134,7 +135,7 @@ cleanup = true
 "SDKMAN Update" = "sdkman-update"
 "SDKMAN Clean" = "sdkman-clean"
 # Replaces the disabled claude_code_plugins step; updates plugins in every
-# Claude profile (personal + work), not just the PWD-derived one
+# Claude profile (personal + work), not the default ~/.claude
 "Claude Code Plugins" = "claude-plugins-update"
 # Runs after the update above: fails the step when a profile's installed plugins
 # or marketplaces have drifted from what settings.json declares. Installing a
