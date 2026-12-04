@@ -57,11 +57,13 @@ repos:
         #
         # Word allow-list lives in .typos.toml.
         args: []
-        # The *.age exclusion has to be here, not only in .typos.toml: that
-        # file's files.extend-exclude is applied while typos WALKS a tree, and
-        # pre-commit passes filenames explicitly, which bypasses the walk. The
-        # .typos.toml glob is kept as the backstop for direct CLI runs.
-        exclude: '\.age$'
+        # The ciphertext exclusion has to be here, not only in .typos.toml:
+        # that file's files.extend-exclude is applied while typos WALKS a tree,
+        # and pre-commit passes filenames explicitly, which bypasses the walk.
+        # The .typos.toml globs are kept as the backstop for direct CLI runs.
+        # It keys on chezmoi's encrypted_ prefix as well as the .age suffix,
+        # because the exact_git/encrypted_*.private.tmpl files carry no .age.
+        exclude: '(^|/)encrypted_[^/]*$|\.age$'
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
     hooks:
