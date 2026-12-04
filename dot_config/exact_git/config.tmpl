@@ -1,6 +1,11 @@
 [include]
   path = aliases
   path = config-personal.private
+{{- if .is_work }}
+  # Loaded here rather than under the includeIf below: a clone outside the
+  # work projects dir must reach the work GitHub host over SSH too.
+  path = config-work-hosts.private
+{{- end }}
 
 [includeIf "gitdir:{{ .chezmoi.homeDir }}/{{ .paths.work_projects_dir }}/"]
   path = config-work.private

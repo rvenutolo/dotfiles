@@ -441,8 +441,9 @@ rm -rf ~/.config/chezmoi ~/.local/share/chezmoi
 age is the encryption backend. The recipient (public key) is pinned in `.chezmoidata.yaml` (`age.public_key`) and read by `.chezmoi.toml.tmpl` at init; the identity (private key) lives at `~/.keys/age.key` on each host. Encrypted files use the `encrypted_` prefix and the `.age` suffix, except the `dot_config/exact_git/encrypted_*.private.tmpl` files (see `docs/age-rotation.md`). Do not commit plaintext copies of `encrypted_*` files.
 
 `.work-github-host.age` at the repo root is a template input, not a target:
-`dot_config/encrypted_private_profile-local-work.sh.tmpl.age` includes and
-decrypts it. That reference sits inside ciphertext, so no search finds it and
+`dot_config/encrypted_private_profile-local-work.sh.tmpl.age` and
+`dot_config/exact_git/encrypted_private_config-work-hosts.private.tmpl` include
+and decrypt it. That reference sits inside ciphertext, so no search finds it and
 the CI render (which excludes encrypted targets) cannot catch its absence.
 Before removing a root `.age` input, decrypt the encrypted templates and check
 them for `include` calls.
