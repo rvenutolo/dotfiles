@@ -106,6 +106,17 @@ They are derived from runtime state (`XDG_CURRENT_DESKTOP`, `tailscale status`,
 another export) rather than from an ordered preference list, so there is nothing
 for another template to reuse.
 
+### Where to export
+
+Export environment variables from the `~/.config/profile*.sh` files:
+`dot_config/profile.sh.tmpl`, the host-local
+`dot_config/encrypted_private_profile-local-*` files, and
+`dot_config/encrypted_private_profile-private.sh.age`. Every login shell sources
+them, so the variables reach processes that interactive bash does not start.
+The `~/.config/bash/` files export only bash's own settings (`HIST*`), `PATH`
+edits, and `SDKMAN_CANDIDATES_DIR`, which belongs to the SDKMAN fast-path init
+in `non-interactive.bash`.
+
 ### Editors
 
 - **micro is the primary terminal editor**: first in
