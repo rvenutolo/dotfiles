@@ -147,21 +147,21 @@ if command -v 'docker' > /dev/null 2>&1; then
 fi
 
 # misc - shorter alias
-alias g='git'
-alias o='xdg-open'
-alias q='exit'
-alias h='history'
-alias t='tldr'
 alias am='appman'
+alias cls='clear'
 alias cm='chezmoi'
+alias cmc='chezmoi-claude'
 alias ff='fastfetch'
+alias g='git'
+alias h='history'
 alias hh='hstr'
 alias ms='manswitch'
 alias ns='new-script'
-alias cls='clear'
-alias cmc='chezmoi-claude'
-alias sup='sync-universal-packages'
+alias o='xdg-open'
+alias q='exit'
 alias sshh='ssh-host-selector'
+alias sup='sync-universal-packages'
+alias t='tldr'
 
 # misc - adds flags
 alias curl="curl --write-out '\n'"
