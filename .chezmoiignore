@@ -53,6 +53,13 @@ dot_local/share/applications/nvim.desktop
 {{- end }}
 
 {{- /*
+  Names the work GitHub host; config.tmpl includes it only on work hosts.
+*/}}
+{{- if not .is_work }}
+.config/git/config-work-hosts.private
+{{- end }}
+
+{{- /*
   The resolved drop-in pairs with the work-only `dns` entry in
   docker-daemon.json.tmpl; other hosts get neither.
 */}}
