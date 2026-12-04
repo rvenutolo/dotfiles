@@ -3,10 +3,10 @@ repos:
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       - id: end-of-file-fixer
-        exclude: '\.age$'
+        exclude: '(^|/)encrypted_[^/]*$|\.age$'
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
-        exclude: '\.age$'
+        exclude: '(^|/)encrypted_[^/]*$|\.age$'
       - id: check-yaml
         exclude: '\.tmpl$'
       - id: check-added-large-files
