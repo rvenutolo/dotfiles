@@ -524,7 +524,10 @@ than by the repo they come from:
 - **Chezmoi data** — `check-jsonschema` validates `.chezmoidata.yaml` against
   `.chezmoidata.schema.json`; `check-paths-git-repos` requires every
   `git_repos` entry to have a matching `paths.<name>_dir`;
-  `no-env-template-func` forbids `env "FOO"` in templates.
+  `no-env-template-func` forbids `env "FOO"` in templates, and
+  `no-env-in-encrypted-templates` does the same for encrypted templates,
+  which it decrypts first. CI has no age identity, so there it prints a skip
+  line; the check runs on local commits.
 - **Supply chain** — `no-unpinned-actions`, `no-unpinned-precommit-revs` and
   `check-renovate-digests` keep actions, `rev:`s and externals on commit SHAs
   with a `# renovate:` comment.
@@ -539,7 +542,8 @@ than by the repo they come from:
   `.chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl` (rendered through
   `chezmoi execute-template` first, because it is a template).
   `chezmoi-claude-test` runs `.dev/chezmoi-claude.test.sh`, the suite for the
-  `chezmoi-claude` wrapper. These are the repo's own tests, not third-party
+  `chezmoi-claude` wrapper, and `encrypted-templates-env-test` runs
+  `.dev/check-encrypted-templates-env.test.sh`. These are the repo's own tests, not third-party
   linters; a change to any of these scripts that breaks its suite fails the
   commit.
 

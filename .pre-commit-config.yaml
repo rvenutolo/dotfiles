@@ -115,6 +115,15 @@ repos:
         # guard exists to stop path/hostname env usage in managed templates,
         # not to block that one legitimate runtime-env read.
         exclude: '^\.chezmoi\.toml\.tmpl$'
+      - id: no-env-in-encrypted-templates
+        name: forbid env "..." in encrypted templates (use chezmoidata)
+        language: system
+        entry: .dev/check-encrypted-templates-env.sh
+        # Ciphertext hides the call from no-env-template-func, so this decrypts
+        # each file first. verbose shows its skip line in CI, which has no age
+        # identity.
+        files: '(^|/)encrypted_[^/]*\.tmpl(\.age)?$'
+        verbose: true
       - id: no-unpinned-actions
         name: forbid tag-pinned GitHub Actions (use commit SHAs)
         language: pygrep
@@ -187,6 +196,12 @@ repos:
         entry: bash -c 'chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < .chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl | bash -s -- --self-test'
         language: system
         files: ^\.chezmoiscripts/run_after_70-apply-claude-config\.sh\.tmpl$
+        pass_filenames: false
+      - id: encrypted-templates-env-test
+        name: self-test the encrypted-template env check
+        entry: .dev/check-encrypted-templates-env.test.sh
+        language: system
+        files: ^\.dev/check-encrypted-templates-env(\.test)?\.sh$
         pass_filenames: false
       - id: chezmoi-claude-test
         name: chezmoi-claude wrapper test
