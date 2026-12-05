@@ -78,3 +78,12 @@ function aws-export-creds() {
   creds="$(aws-env-creds "$@")" || return
   eval "${creds}"
 }
+
+# @description Refuse bare `claude`, so a session never starts unconfigured in
+#   ~/.claude; run clod, or `command claude` for the raw binary.
+# @arg $@ Ignored.
+# @exitcode 1 Always.
+function claude() {
+  printf '%s\n' "claude: use clod (or 'command claude' for the raw binary)" >&2
+  return 1
+}
