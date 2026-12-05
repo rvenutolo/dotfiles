@@ -79,11 +79,15 @@ function aws-export-creds() {
   eval "${creds}"
 }
 
-# @description Refuse bare `claude`, so a session never starts unconfigured in
-#   ~/.claude; run clod, or `command claude` for the raw binary.
-# @arg $@ Ignored.
-# @exitcode 1 Always.
+# @description Refuse bare `claude` when no profile is selected, so a session
+#   never starts unconfigured in ~/.claude; run clod, or `command claude` for
+#   the raw binary. With CLAUDE_CONFIG_DIR set, runs the binary unchanged.
+# @arg $@ Passed through to claude.
+# @exitcode 1 CLAUDE_CONFIG_DIR is unset or empty.
 function claude() {
-  printf '%s\n' "claude: use clod (or 'command claude' for the raw binary)" >&2
-  return 1
+  if [[ -z "${CLAUDE_CONFIG_DIR:-}" ]]; then
+    printf '%s\n' "claude: use clod (or 'command claude' for the raw binary)" >&2
+    return 1
+  fi
+  command claude "$@"
 }
