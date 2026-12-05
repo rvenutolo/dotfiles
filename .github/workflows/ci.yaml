@@ -18,8 +18,8 @@ env:
   # so the download stays verified. The version must stay at or above
   # .chezmoiversion.
   # renovate: datasource=github-release-attachments depName=twpayne/chezmoi
-  CHEZMOI_VERSION: v2.74.1
-  CHEZMOI_SHA256: 467107499504984dab4cf0cc2b6a3d41c1df00a974c37c1050f63c5438c319ce
+  CHEZMOI_VERSION: v2.74.2
+  CHEZMOI_SHA256: 5554b112f18c8f1b9194385950922ee3303703a977f3752d4637d3138516ae05
 
 jobs:
   lint:
