@@ -75,6 +75,10 @@ readonly TERMINAL_HANDLERS=('x-scheme-handler/terminal')
 
 readonly FILE_MANAGER_HANDLERS=('inode/directory')
 
+# Seconds xdg-settings may run before it is treated as hung. Not readonly:
+# self_test lowers it.
+XDG_SETTINGS_TIMEOUT_SECS=30
+
 # XDG application search paths (mirrors xdg-mime's own lookup order).
 readonly XDG_APP_DIRS=(
   "${HOME}/.local/share/applications"
@@ -102,7 +106,8 @@ function log::err() { log 'ERROR' "$*"; }
 # from a terminal launched as an AppImage inherits it. That dir is the app's
 # private bundle, not host state, and Ghostty's bundled mime.cache sends KDE's
 # ktraderclient5 — which xdg-settings and xdg-mime query on Plasma 5 — into an
-# unbounded loop, hanging the apply.
+# unbounded loop. Other mime caches can trigger the same loop;
+# set_browser_via_xdg_settings bounds it with a timeout.
 # @arg $1 dirs Colon-separated directory list.
 # @stdout The filtered list, colon-separated.
 function strip_appimage_dirs() {
@@ -245,6 +250,29 @@ function apply_defaults() {
   fi
   log::info "${role}: set ${desktop} for ${#handlers[@]} handler(s)"
   printf '%s\n' "${desktop}"
+}
+
+# @description Set the default web browser through xdg-settings, which some
+# applications consult instead of mimeapps.list. On Plasma 5 xdg-settings
+# rebuilds KDE's service cache, which can loop forever on a bad mime.cache, so
+# it runs under a timeout. The mime defaults are already applied by then, so
+# every failure is a warning.
+# @arg $1 desktop The browser's .desktop id, e.g. firefox.desktop.
+# @exitcode 0 always.
+function set_browser_via_xdg_settings() {
+  local -r desktop="$1"
+  if ! command -v 'xdg-settings' > /dev/null 2>&1; then
+    return 0
+  fi
+  local status=0
+  timeout "${XDG_SETTINGS_TIMEOUT_SECS}" xdg-settings set default-web-browser "${desktop}" 2> /dev/null \
+    || status=$?
+  case "${status}" in
+    0) log::info "browser: set ${desktop} via xdg-settings" ;;
+    124) log::warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS); mime defaults still applied" ;;
+    *) log::warn "browser: xdg-settings rejected ${desktop}; mime defaults still applied" ;;
+  esac
+  return 0
 }
 
 # @description Report .desktop ids referenced by mimeapps.list that do not
@@ -508,6 +536,46 @@ FIXTURE
   rm --force "${fixture}"
   unset -f desktop_exists
 
+  # set_browser_via_xdg_settings runs xdg-settings under timeout(1), which
+  # cannot run a shell function, so each case puts a stub executable on PATH.
+  local stub_dir
+  stub_dir="$(mktemp --directory)"
+  local -r saved_path="${PATH}"
+  local -r saved_timeout="${XDG_SETTINGS_TIMEOUT_SECS}"
+  local -a xs_cases=(
+    'logs INFO on success|exit 0|browser: set firefox.desktop via xdg-settings'
+    'warns when xdg-settings rejects|exit 1|xdg-settings rejected firefox.desktop'
+    'warns and continues when xdg-settings hangs|sleep 10|timed out after 1s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS)'
+  )
+  local xs_case xs_desc xs_body xs_expect xs_output xs_start
+  for xs_case in "${xs_cases[@]}"; do
+    IFS='|' read -r xs_desc xs_body xs_expect <<< "${xs_case}"
+    printf '#!/bin/sh\n%s\n' "${xs_body}" > "${stub_dir}/xdg-settings"
+    chmod +x "${stub_dir}/xdg-settings"
+    PATH="${stub_dir}:${saved_path}"
+    XDG_SETTINGS_TIMEOUT_SECS=1
+    xs_start="${SECONDS}"
+    if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" \
+      && [[ "${xs_output}" == *"${xs_expect}"* ]] \
+      && ((SECONDS - xs_start < 5)); then
+      printf 'ok   set_browser_via_xdg_settings %s\n' "${xs_desc}"
+    else
+      printf 'FAIL set_browser_via_xdg_settings %s\n  got: %q\n' "${xs_desc}" "${xs_output:-}"
+      failures=$((failures + 1))
+    fi
+  done
+  rm --force "${stub_dir}/xdg-settings"
+  PATH="${stub_dir}"
+  if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" && [[ -z "${xs_output}" ]]; then
+    printf 'ok   set_browser_via_xdg_settings skips when xdg-settings is absent\n'
+  else
+    printf 'FAIL set_browser_via_xdg_settings skips when xdg-settings is absent\n  got: %q\n' "${xs_output:-}"
+    failures=$((failures + 1))
+  fi
+  PATH="${saved_path}"
+  XDG_SETTINGS_TIMEOUT_SECS="${saved_timeout}"
+  rmdir "${stub_dir}"
+
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
     return 1
@@ -537,13 +605,8 @@ function main() {
 
   local browser_desktop
   browser_desktop="$(apply_defaults 'browser' 'BROWSER' "${BROWSER_HANDLERS[@]}")"
-  if [[ -n "${browser_desktop}" ]] && command -v 'xdg-settings' > /dev/null 2>&1; then
-    # Some applications consult xdg-settings rather than mimeapps.list.
-    if xdg-settings set default-web-browser "${browser_desktop}" 2> /dev/null; then
-      log::info "browser: set ${browser_desktop} via xdg-settings"
-    else
-      log::warn "browser: xdg-settings rejected ${browser_desktop}; mime defaults still applied"
-    fi
+  if [[ -n "${browser_desktop}" ]]; then
+    set_browser_via_xdg_settings "${browser_desktop}"
   fi
 
   apply_defaults 'terminal' 'TERMINAL' "${TERMINAL_HANDLERS[@]}" > /dev/null

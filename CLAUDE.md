@@ -171,7 +171,10 @@ in `non-interactive.bash`.
   `run_after_50-set-xdg-defaults.sh` strips `/tmp/.mount_*` entries from it
   before calling any xdg tool: on Plasma 5, Ghostty's bundled `mime.cache`
   sends `ktraderclient5` (queried by `xdg-settings` / `xdg-mime`) into an
-  unbounded loop that hangs `chezmoi apply`.
+  unbounded loop that hangs `chezmoi apply`. A Nix-profile `mime.cache` built
+  by shared-mime-info 2.5.x does the same, so on Plasma 5 hosts
+  `home.nix.tmpl` builds it with 2.4. The script also runs `xdg-settings`
+  under a 30 s timeout and logs a WARN when it hangs.
 - Adding an entry to either chain also needs a matching arm in
   `desktop_for_bin()` and a self-test case. A missing arm is not fatal — apply
   logs "no usable .desktop" and leaves mime defaults alone — but it is silent,

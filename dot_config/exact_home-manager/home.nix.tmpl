@@ -57,5 +57,26 @@
     };
   };
   targets.genericLinux.enable = true;
-  xdg.mime.enable = true;
+  xdg.mime = {
+    enable = true;
+{{- if and (lookPath "kbuildsycoca5") (not (lookPath "kbuildsycoca6")) }}
+    # Plasma 5's kbuildsycoca5 loops forever on a mime.cache built by
+    # shared-mime-info 2.5.x, hanging xdg-settings and KDE service-cache rebuilds.
+    # TODO: remove once this host is off Plasma 5 (KF5).
+    sharedMimeInfoPackage = pkgs.shared-mime-info.overrideAttrs (_: {
+      version = "2.4";
+      src = pkgs.fetchFromGitLab {
+        domain = "gitlab.freedesktop.org";
+        owner = "xdg";
+        repo = "shared-mime-info";
+        tag = "2.4";
+        hash = "sha256-5eyMkfSBUOD7p8woIYTgz5C/L8uQMXyr0fhL0l23VMA=";
+      };
+      # 2.4 predates the xdgmime subproject and the build-spec option that the
+      # 2.5.x recipe sets up.
+      postPatch = "";
+      mesonFlags = [ "-Dupdate-mimedb=true" ];
+    });
+{{- end }}
+  };
 }
