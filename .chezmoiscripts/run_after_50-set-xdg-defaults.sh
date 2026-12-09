@@ -269,7 +269,7 @@ function set_browser_via_xdg_settings() {
     || status=$?
   case "${status}" in
     0) log::info "browser: set ${desktop} via xdg-settings" ;;
-    124) log::warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s (KDE service-cache rebuild hung; try kbuildsycoca5 --noincremental); mime defaults still applied" ;;
+    124) log::warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS); mime defaults still applied" ;;
     *) log::warn "browser: xdg-settings rejected ${desktop}; mime defaults still applied" ;;
   esac
   return 0
@@ -545,7 +545,7 @@ FIXTURE
   local -a xs_cases=(
     'logs INFO on success|exit 0|browser: set firefox.desktop via xdg-settings'
     'warns when xdg-settings rejects|exit 1|xdg-settings rejected firefox.desktop'
-    'warns and continues when xdg-settings hangs|sleep 10|timed out'
+    'warns and continues when xdg-settings hangs|sleep 10|timed out after 1s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS)'
   )
   local xs_case xs_desc xs_body xs_expect xs_output xs_start
   for xs_case in "${xs_cases[@]}"; do
@@ -564,10 +564,6 @@ FIXTURE
       failures=$((failures + 1))
     fi
   done
-  if [[ "${xs_output:-}" != *'kbuildsycoca5'* ]]; then
-    printf 'FAIL set_browser_via_xdg_settings hang warning names kbuildsycoca5\n'
-    failures=$((failures + 1))
-  fi
   rm --force "${stub_dir}/xdg-settings"
   PATH="${stub_dir}"
   if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" && [[ -z "${xs_output}" ]]; then
