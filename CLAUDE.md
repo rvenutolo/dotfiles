@@ -450,6 +450,14 @@ Reset chezmoi state (per README):
 rm -rf ~/.config/chezmoi ~/.local/share/chezmoi
 ```
 
+## Work Identifiers
+
+- Never write work identifiers (the employer's name, internal hostnames, internal domains, resolver IPs) into this repo
+  in plaintext; use generic "work" naming. A value the config needs goes in an age-encrypted file decrypted at render
+  time (see Encryption), and work-only configuration (AWS profiles, work hosts) is gated on `is_work`.
+- This governs what gets written: do not search existing files for identifiers, and do not ask the owner for a list of
+  them.
+
 ## Encryption
 
 age is the encryption backend. The recipient (public key) is pinned in `.chezmoidata.yaml` (`age.public_key`) and read by `.chezmoi.toml.tmpl` at init; the identity (private key) lives at `~/.keys/age.key` on each host. Encrypted files use the `encrypted_` prefix and the `.age` suffix, except the `dot_config/exact_git/encrypted_*.private.tmpl` files (see `docs/age-rotation.md`). Do not commit plaintext copies of `encrypted_*` files.
