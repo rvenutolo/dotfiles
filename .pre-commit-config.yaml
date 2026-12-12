@@ -124,6 +124,14 @@ repos:
         # identity.
         files: '(^|/)encrypted_[^/]*\.tmpl(\.age)?$'
         verbose: true
+      - id: no-source-names-in-ignore
+        name: forbid source-state names in .chezmoiignore / .chezmoiremove
+        language: pygrep
+        # Both files match target paths, so a source-style entry such as
+        # dot_local/... silently matches nothing. Only a line's first word is
+        # checked: template comment bodies are indented, entries are not.
+        entry: '^!?(?:[^\s#{!]\S*/)?(dot|private|exact|executable|encrypted|symlink|readonly|empty|create|modify|remove|run|literal|external)_'
+        files: '^\.chezmoi(ignore|remove)$'
       - id: no-unpinned-actions
         name: forbid tag-pinned GitHub Actions (use commit SHAs)
         language: pygrep
