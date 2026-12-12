@@ -541,7 +541,9 @@ than by the repo they come from:
   `no-env-template-func` forbids `env "FOO"` in templates, and
   `no-env-in-encrypted-templates` does the same for encrypted templates,
   which it decrypts first. CI has no age identity, so there it prints a skip
-  line; the check runs on local commits.
+  line; the check runs on local commits. `no-source-names-in-ignore` rejects
+  source-state names (`dot_`, `private_`, and the other prefixes) in
+  `.chezmoiignore` and `.chezmoiremove`, which match target paths.
 - **Supply chain** — `no-unpinned-actions`, `no-unpinned-precommit-revs` and
   `check-renovate-digests` keep actions, `rev:`s and externals on commit SHAs
   with a `# renovate:` comment.
