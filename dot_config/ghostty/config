@@ -51,6 +51,8 @@ app-notifications = no-clipboard-copy
 # Linux
 linux-cgroup = single-instance
 quit-after-last-window-closed = true
+# io_uring waits count as iowait on Linux 6.8 and inflate I/O pressure (PSI)
+async-backend = epoll
 
 # Keybindings - windows / tabs
 keybind = ctrl+shift+n=new_window

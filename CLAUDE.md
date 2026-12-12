@@ -77,9 +77,12 @@ desktop in use (KDE, GNOME, Hyprland, Niri). A change must work on each:
 - When a script or config does something one distro or desktop does
   differently, port its intent to each target instead of dropping it where it
   does not apply as written.
-- Install an app's config only on hosts where the app is installed. Gate it in
-  `.chezmoiignore` on `lookPath`, as the `hx` / `nano` / `nvim` entries do,
-  rather than on a host flag.
+- Install an app's config on every host, whether or not the app is installed
+  there. Gate a file in `.chezmoiignore` on `lookPath` only when it does
+  something by itself while the app is missing, such as a `.desktop` launcher
+  that would show a broken menu entry; the `hx` and `nano` launcher entries are
+  the instances. `.chezmoiignore` matches target paths (`.local/...`), not
+  source paths (`dot_local/...`).
 
 ## Standard Env Vars
 
