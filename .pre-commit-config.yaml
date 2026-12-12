@@ -42,7 +42,7 @@ repos:
         pass_filenames: false
         args: [--schemafile, .chezmoidata.schema.json, .chezmoidata.yaml]
   - repo: https://github.com/crate-ci/typos
-    rev: 276087d9a4f06398b3e04825487805e2d7375888  # frozen: v1.52.2
+    rev: 530a344fe896d73d3051f14d9985d10463c95fba  # frozen: v1.53.0
     hooks:
       - id: typos
         # args: [] overrides the upstream default of [--write-changes], which
@@ -76,7 +76,7 @@ repos:
         # is absent — exit 0, no warning — so a green run would not prove that
         # coverage exists. The CI lint job asserts shellcheck's presence.
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 39c9e7cbad423194612ce50ebb00bd43bec4b6e6  # frozen: 45.4.0
+    rev: 357c5ceb112461fcaf9a261859afd767f0a450b7  # frozen: 45.15.3
     hooks:
       - id: renovate-config-validator
         # Validates renovate.json5. Without this, a typo in a manager
