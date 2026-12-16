@@ -35,6 +35,7 @@ readonly TEMPLATE="${REPO_ROOT}/exact_dot_etc/executable_network-manager-aws-vpn
 readonly DOMAINS_SOURCE='include ".work-vpn-dns-domains.age" | decrypt'
 readonly EXIT_OK=0
 readonly EXIT_FAILED=1
+readonly EXIT_USAGE=2
 readonly EXIT_CANNOT_RUN=2
 readonly STUB_MODE='755'
 # Real tools the script and the stubs' shebang need.
@@ -308,6 +309,15 @@ printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR '*'no work routing domains'*
       && "${err}" != *$'\n'* && "${reads}" -eq 0 && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
+
+  run_script "${script}" 'true' -- "${pushed}"
+  report "no arguments: exit ${EXIT_USAGE} with one usage line" \
+    "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *'ERROR usage: '* && "${err}" != *$'\n'*
+      && "${reads}" -eq 0 ]] && printf '%s' 'true')" "status=${status} reads=${reads} err=${err}"
+  run_script "${script}" 'true' "${INTERFACE}" -- "${pushed}"
+  report "interface only: exit ${EXIT_USAGE} with one usage line" \
+    "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *'ERROR usage: '* && "${err}" != *$'\n'*
+      && "${reads}" -eq 0 ]] && printf '%s' 'true')" "status=${status} reads=${reads} err=${err}"
 
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed > 0)); then
