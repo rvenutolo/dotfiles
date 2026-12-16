@@ -20,7 +20,9 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 
-SCRIPT_DIR="$(cd -- "${BASH_SOURCE[0]%/*}" && pwd)"
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
 readonly CHECKER="${SCRIPT_DIR}/check-pin-digest-provenance.sh"
 # Where the git-ref cases install a copy of the checker inside their scratch
@@ -42,7 +44,9 @@ declare -i FAILED=0
 TMP_ROOT=''
 
 function cleanup() {
-  [[ -n "${TMP_ROOT}" ]] && rm --recursive --force -- "${TMP_ROOT}"
+  if [[ -n "${TMP_ROOT}" ]]; then
+    rm --recursive --force -- "${TMP_ROOT}"
+  fi
 }
 
 # @description Write a minimal workflow file containing the given `uses:` lines.
@@ -664,16 +668,19 @@ function main() {
   # runs as a pre-commit hook. Inherited, they make every `git -C <scratch>`
   # below act on the real repository instead: `git init` re-initialises it as
   # bare and the fixture commits land in it. Unset all of them first.
+  trap cleanup EXIT
+  TMP_ROOT="$(mktemp --directory)"
+  git rev-parse --local-env-vars > "${TMP_ROOT}/git-env-vars"
+  local -a git_env_vars=()
+  mapfile -t git_env_vars < "${TMP_ROOT}/git-env-vars"
   local git_env_var
-  for git_env_var in $(git rev-parse --local-env-vars); do
+  for git_env_var in "${git_env_vars[@]}"; do
     unset "${git_env_var}"
   done
   [[ -x "${CHECKER}" ]] || {
     printf 'checker not executable: %s\n' "${CHECKER}" >&2
     exit 1
   }
-  TMP_ROOT="$(mktemp --directory)"
-  trap cleanup EXIT
 
   case_clean
   case_action_repoint
