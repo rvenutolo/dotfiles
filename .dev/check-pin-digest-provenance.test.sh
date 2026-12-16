@@ -85,6 +85,26 @@ function write_pre_commit() {
   } > "${root}/.pre-commit-config.yaml"
 }
 
+# @description Count the error lines in checker output: ERR-trap lines and
+# ERROR log lines. An operational failure is one fact, so it must print one
+# error line, not one per command substitution the exit passes through.
+# @arg $1 checker output
+# @stdout the count
+function count_error_lines() {
+  local -r output="$1"
+  local line
+  local -i count=0
+  while IFS= read -r line; do
+    case "${line}" in
+      'error: line '* | *'] ERROR '*)
+        count=$((count + 1))
+        ;;
+      *) ;;
+    esac
+  done <<< "${output}"
+  printf '%d\n' "${count}"
+}
+
 # @description Run the checker against a base/head pair and assert the outcome.
 # @arg $1 case name
 # @arg $2 expected exit code
@@ -110,6 +130,16 @@ function assert_case() {
     printf 'FAIL %s: output missing %q\n%s\n' "${name}" "${want_text}" "${output}" >&2
     FAILED=$((FAILED + 1))
     return 0
+  fi
+  if ((want_code == 2)); then
+    local error_lines
+    error_lines="$(count_error_lines "${output}")"
+    readonly error_lines
+    if ((error_lines != 1)); then
+      printf 'FAIL %s: %d error lines, want 1\n%s\n' "${name}" "${error_lines}" "${output}" >&2
+      FAILED=$((FAILED + 1))
+      return 0
+    fi
   fi
   printf 'ok %s\n' "${name}"
   PASSED=$((PASSED + 1))
@@ -550,6 +580,16 @@ function assert_git_case() {
     printf 'FAIL %s: output missing %q\n%s\n' "${name}" "${want_text}" "${output}" >&2
     FAILED=$((FAILED + 1))
     return 0
+  fi
+  if ((want_code == 2)); then
+    local error_lines
+    error_lines="$(count_error_lines "${output}")"
+    readonly error_lines
+    if ((error_lines != 1)); then
+      printf 'FAIL %s: %d error lines, want 1\n%s\n' "${name}" "${error_lines}" "${output}" >&2
+      FAILED=$((FAILED + 1))
+      return 0
+    fi
   fi
   printf 'ok %s\n' "${name}"
   PASSED=$((PASSED + 1))
