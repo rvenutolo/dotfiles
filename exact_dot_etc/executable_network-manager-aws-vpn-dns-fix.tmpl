@@ -94,16 +94,15 @@ function cleanup() {
 #   silently drop every domain past the wrap. Fold the output back into a single
 #   line first, then strip the "Link N (tun0): " header. This can never leak the
 #   header in as a bogus domain, and an empty list yields zero domains.
+#   A resolvectl failure fails the function.
 # @noargs
 # @stdout One routing domain per line.
 function read_domains() {
-  # The || true covers the whole pipeline: an empty domain list (grep matching
-  # nothing) is not an error.
   resolvectl domain "${VPN_INTERFACE}" \
     | tr '\n' ' ' \
     | sed --regexp-extended "s/^Link [${DIGITS}]+ \\([^)]*\\): //" \
     | tr ' ' '\n' \
-    | grep --invert-match '^$' || true
+    | { grep --invert-match '^$' || true; } # an empty domain list is not an error
 }
 
 # @description Succeed when the first argument equals any of the remaining ones.
