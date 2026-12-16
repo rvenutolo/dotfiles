@@ -229,6 +229,12 @@ repos:
         language: system
         files: ^\.chezmoiscripts/run_after_70-apply-claude-config\.sh\.tmpl$
         pass_filenames: false
+      - id: nix-setcap-self-test
+        name: nix-setcap self-test
+        entry: bash -c 'chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < exact_dot_etc/executable_nix-setcap.tmpl | bash -s -- --self-test'
+        language: system
+        files: ^exact_dot_etc/executable_nix-setcap\.tmpl$
+        pass_filenames: false
       - id: atuin-import-self-test
         name: atuin history import self-test
         entry: bash .chezmoiscripts/run_after_80-import-atuin-history.sh --self-test

@@ -31,6 +31,13 @@ readonly WRAPPER_DIR='/usr/local/lib/netcaps'
 readonly SETCAP='/usr/sbin/setcap'
 readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
+# Self-test fixtures: a target that is listed and installed, one installed but
+# not listed, one listed but gone from the profile, and the file outside the
+# wrapper dir that a stray symlink inside it points at.
+readonly KEPT_NAME='kept'
+readonly UNLISTED_NAME='unlisted'
+readonly UNINSTALLED_NAME='uninstalled'
+readonly OUTSIDE_FILE='outside-file'
 
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
@@ -146,6 +153,189 @@ function apply_caps() {
   install --mode=0755 --no-target-directory "${target}" "${wrapper}"
   "${SETCAP}" "${caps}" "${wrapper}"
   printf '%s\n' "${target}" > "${stamp}"
+}
+
+# @description Record one self-test result.
+# @arg $1 desc Case description.
+# @arg $2 ok "true" if the case passed.
+# @set failures Incremented when the case failed: self_test's local, which
+# bash's dynamic scope makes visible here.
+# @stdout One ok or FAIL line.
+function check() {
+  local -r desc="$1"
+  local -r ok="$2"
+  if [[ "${ok}" == 'true' ]]; then
+    printf 'ok   %s\n' "${desc}"
+  else
+    printf 'FAIL %s\n' "${desc}"
+    failures=$((failures + 1))
+  fi
+}
+
+# @description Run a command in a background subshell and record its exit
+# status and combined output. A function run left of || or && runs with set -e
+# off throughout, so an unguarded failing command would pass unseen; in the
+# background set -e applies as on a live run, and wait hands back the status.
+# The braces make a failing command fire the ERR trap as it does inside main.
+# @arg $@ command Command and its arguments.
+# @set rc Exit status of the command: self_test's local, reached through dynamic scope.
+# @set output Its stdout and stderr: self_test's local, reached the same way.
+function capture() {
+  local -r out_file="${self_test_root}/capture.out"
+  rc=0
+  { "$@"; } > "${out_file}" 2>&1 &
+  wait "$!" || rc=$?
+  output="$(< "${out_file}")"
+}
+
+# @description Make a case directory with an empty wrapper dir, profile bin dir,
+# and a directory standing for everything outside the wrapper dir.
+# @arg $1 dir Case directory to create.
+function make_case() {
+  local -r dir="$1"
+  mkdir --parents -- "${dir}/wrappers" "${dir}/profile/bin" "${dir}/outside"
+  printf 'store binary\n' > "${dir}/outside/store-binary"
+}
+
+# @description Give a case a wrapper and stamp for a name.
+# @arg $1 dir Case directory.
+# @arg $2 name Target binary name.
+function add_wrapper() {
+  local -r dir="$1"
+  local -r name="$2"
+  printf 'capped copy\n' > "${dir}/wrappers/${name}"
+  printf '%s\n' "${dir}/outside/store-binary" > "${dir}/wrappers/.${name}.src"
+}
+
+# @description Give a case a profile link for a name.
+# @arg $1 dir Case directory.
+# @arg $2 name Target binary name.
+function add_profile_link() {
+  local -r dir="$1"
+  local -r name="$2"
+  ln --symbolic -- "${dir}/outside/store-binary" "${dir}/profile/bin/${name}"
+}
+
+# @description Print "true" when neither the wrapper nor the stamp for a name
+# is left in a case's wrapper dir.
+# @arg $1 dir Case directory.
+# @arg $2 name Target binary name.
+function wrapper_gone() {
+  local -r dir="$1"
+  local -r name="$2"
+  if [[ ! -e "${dir}/wrappers/${name}" && ! -e "${dir}/wrappers/.${name}.src" ]]; then
+    printf '%s' 'true'
+  fi
+}
+
+# @description Run the built-in test suite in a temp dir and exit. Every path is
+# a throwaway fixture: the real wrapper dir and nix profile are never touched.
+# @noargs
+# @exitcode 0 if every case passes, 1 otherwise.
+function self_test() {
+  local failures=0
+  local rc=0
+  local output=''
+  self_test_root="$(mktemp --directory)"
+  local -r root="${self_test_root}"
+  local dir
+
+  dir="${root}/unlisted"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${UNLISTED_NAME}"
+  add_profile_link "${dir}" "${UNLISTED_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'removes wrapper not in TARGETS: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'removes wrapper not in TARGETS: wrapper and stamp removed' "$(wrapper_gone "${dir}" "${UNLISTED_NAME}")"
+  check 'removes wrapper not in TARGETS: logs each removal' \
+    "$([[ "${output}" == *"pruning ${dir}/wrappers/${UNLISTED_NAME}"*
+      && "${output}" == *"pruning ${dir}/wrappers/.${UNLISTED_NAME}.src"* ]] && printf '%s' 'true')"
+  check 'removes wrapper not in TARGETS: profile link untouched' \
+    "$([[ -L "${dir}/profile/bin/${UNLISTED_NAME}" ]] && printf '%s' 'true')"
+
+  dir="${root}/uninstalled"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${UNINSTALLED_NAME}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  ln --symbolic -- "${dir}/outside/missing-store-binary" "${dir}/profile/bin/${KEPT_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${UNINSTALLED_NAME}" "${KEPT_NAME}"
+  check 'removes wrapper whose profile link is gone: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'removes wrapper whose profile link is gone: wrapper and stamp removed' \
+    "$(wrapper_gone "${dir}" "${UNINSTALLED_NAME}")"
+  check 'removes wrapper whose profile link dangles: wrapper and stamp removed' \
+    "$(wrapper_gone "${dir}" "${KEPT_NAME}")"
+
+  dir="${root}/kept"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  add_profile_link "${dir}" "${KEPT_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${UNLISTED_NAME}" "${KEPT_NAME}"
+  check 'keeps listed installed wrapper: exits 0 silently' \
+    "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  check 'keeps listed installed wrapper: wrapper and stamp kept' \
+    "$([[ "$(< "${dir}/wrappers/${KEPT_NAME}")" == 'capped copy'
+      && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/outside"
+  make_case "${dir}"
+  printf 'keep me\n' > "${dir}/outside/${OUTSIDE_FILE}"
+  printf 'keep me\n' > "${dir}/${UNLISTED_NAME}"
+  ln --symbolic -- "${dir}/outside/${OUTSIDE_FILE}" "${dir}/wrappers/${UNLISTED_NAME}"
+  add_profile_link "${dir}" "${UNLISTED_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'touches nothing outside the dir: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: stray symlink removed' \
+    "$([[ ! -L "${dir}/wrappers/${UNLISTED_NAME}" ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: symlink target kept' \
+    "$([[ "$(< "${dir}/outside/${OUTSIDE_FILE}")" == 'keep me' ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: same-named sibling of the dir kept' \
+    "$([[ "$(< "${dir}/${UNLISTED_NAME}")" == 'keep me' ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: profile link and store binary kept' \
+    "$([[ -L "${dir}/profile/bin/${UNLISTED_NAME}" && -f "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/stray"
+  make_case "${dir}"
+  printf 'partial copy\n' > "${dir}/wrappers/tmp.0a1b2c3d4e"
+  printf 'hidden\n' > "${dir}/wrappers/.hidden"
+  mkdir --parents -- "${dir}/wrappers/subdir"
+  printf 'nested\n' > "${dir}/wrappers/subdir/file"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'removes stray non-wrapper files: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'removes stray non-wrapper files: plain and dot-named files removed and logged' \
+    "$([[ ! -e "${dir}/wrappers/tmp.0a1b2c3d4e" && ! -e "${dir}/wrappers/.hidden"
+      && "${output}" == *"pruning ${dir}/wrappers/tmp.0a1b2c3d4e"*
+      && "${output}" == *"pruning ${dir}/wrappers/.hidden"* ]] && printf '%s' 'true')"
+  check 'leaves subdirectories alone' \
+    "$([[ "$(< "${dir}/wrappers/subdir/file")" == 'nested' && "${output}" != *subdir* ]] && printf '%s' 'true')"
+
+  dir="${root}/empty"
+  make_case "${dir}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'empty wrapper dir: exits 0 silently' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+
+  # argument validation (exit happens in capture's background subshell)
+  capture validate_args
+  check 'no arguments: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  capture validate_args "${SELF_TEST_FLAG}"
+  check '--self-test alone: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  local arg_case
+  for arg_case in '--selftest' '--help' ''; do
+    capture validate_args "${arg_case}"
+    check "argument '${arg_case}': exit ${EXIT_USAGE} with one usage line" \
+      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+        && printf '%s' 'true')"
+  done
+  capture validate_args "${SELF_TEST_FLAG}" extra
+  check "--self-test with an extra argument: exit ${EXIT_USAGE} with one usage line" \
+    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
+
+  if ((failures > 0)); then
+    printf '\n%d case(s) failed\n' "${failures}"
+    exit 1
+  fi
+  printf '\nall cases passed\n'
+  exit 0
 }
 
 # @description Exit with a usage line unless the arguments are none or exactly
