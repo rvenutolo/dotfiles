@@ -643,6 +643,19 @@ FIXTURE
     printf 'FAIL unknown argument exits 2 without applying\n  exit: %s\n' "${e2e_rc}"
     failures=$((failures + 1))
   fi
+  make_stub_home "${e2e_dir}/unbound"
+  cat >> "${e2e_dir}/unbound/home/.config/profile.sh" << 'PROFILE'
+: "${UNSET_IN_PROFILE}"
+PROFILE
+  e2e_rc=0
+  run_script "${e2e_dir}/unbound" "${script}" > /dev/null 2>&1 || e2e_rc=$?
+  if ((e2e_rc == 0)) && grep --quiet --fixed-strings 'xdg-mime default firefox.desktop ' \
+    -- "${e2e_dir}/unbound/calls"; then
+    printf 'ok   unbound variable in profile.sh does not abort\n'
+  else
+    printf 'FAIL unbound variable in profile.sh does not abort\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
   rm --recursive --force -- "${e2e_dir:?}"
 
   if ((failures > 0)); then
