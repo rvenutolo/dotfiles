@@ -162,6 +162,9 @@ function main() {
   run_checker "${tree}" "${tree}"
   expect 'tagged entry without a digest is reported' "${EXIT_MISSING}" "${NO_DIGEST}${TAG_A}" "${TAG_B}"
 
+  run_checker "${tree}" "${tmp_root}"
+  expect 'run from another directory reads its own externals file' "${EXIT_MISSING}" "${NO_DIGEST}${TAG_A}"
+
   tree="${tmp_root}/unpinned-last"
   write_externals "${tree}" "${TAG_A}" "['a']" "${URL_A}" '' "${TAG_B}" "['b']" "${URL_UNPINNED}"
   run_checker "${tree}" "${tree}"
