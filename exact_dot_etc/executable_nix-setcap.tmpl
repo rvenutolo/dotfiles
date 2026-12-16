@@ -245,13 +245,19 @@ function check() {
 # off throughout, so an unguarded failing command would pass unseen; in the
 # background set -e applies as on a live run, and wait hands back the status.
 # The braces make a failing command fire the ERR trap as it does inside main.
+# The job arms the EXIT trap as main does, with its own copy of self_test_root
+# cleared so that trap cannot remove the suite's scratch directory.
 # @arg $@ command Command and its arguments.
 # @set rc Exit status of the command: self_test's local, reached through dynamic scope.
 # @set output Its stdout and stderr: self_test's local, reached the same way.
 function capture() {
   local -r out_file="${self_test_root}/capture.out"
   rc=0
-  { "$@"; } > "${out_file}" 2>&1 &
+  {
+    self_test_root=''
+    trap cleanup EXIT
+    "$@"
+  } > "${out_file}" 2>&1 &
   wait "$!" || rc=$?
   output="$(< "${out_file}")"
 }
@@ -305,7 +311,8 @@ function entry_count() {
 }
 
 # @description Make a case directory for apply_caps with a stub setcap that
-# logs each call and answers -v with STUB_SETCAP_VERIFY_EXIT.
+# logs each call, answers -v with STUB_SETCAP_VERIFY_EXIT, and exits with
+# STUB_SETCAP_APPLY_EXIT when applying caps.
 # @arg $1 dir Case directory to create.
 function make_caps_case() {
   local -r dir="$1"
@@ -316,6 +323,7 @@ printf '%s\n' "$*" >> "${STUB_SETCAP_LOG}"
 if [[ "$1" == '-v' ]]; then
   exit "${STUB_SETCAP_VERIFY_EXIT}"
 fi
+exit "${STUB_SETCAP_APPLY_EXIT}"
 STUB
   chmod "${STUB_MODE}" -- "${dir}/setcap"
   printf '%s%s\n' "${ELF_HEADER}" 'fake binary' > "${dir}/outside/elf-binary"
@@ -420,6 +428,7 @@ function self_test() {
 
   export STUB_SETCAP_LOG="${root}/setcap.log"
   export STUB_SETCAP_VERIFY_EXIT=1
+  export STUB_SETCAP_APPLY_EXIT=0
 
   dir="${root}/caps-not-installed"
   make_caps_case "${dir}"
@@ -459,6 +468,8 @@ function self_test() {
       && [[ "$(stat --format='%a' -- "${dir}/wrappers/${KEPT_NAME}")" == "${WRAPPER_MODE}" ]] && printf '%s' 'true')"
   check 'new wrapper: stamp records the store path' \
     "$([[ "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+  check 'new wrapper: stamp is world-readable, mode 644' \
+    "$([[ "$(stat --format='%a' -- "${dir}/wrappers/.${KEPT_NAME}.src")" == '644' ]] && printf '%s' 'true')"
   check 'new wrapper: setcap applies the caps inside the wrapper dir' \
     "$([[ "$(< "${STUB_SETCAP_LOG}")" == "${TEST_CAPS} ${dir}/wrappers/"* ]] && printf '%s' 'true')"
   check 'new wrapper: nothing else left in the wrapper dir' \
@@ -486,6 +497,19 @@ function self_test() {
   check 'store path changed: wrapper replaced and stamp updated' \
     "$([[ "${rc}" -eq 0 && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/new-elf-binary" ]] \
       && cmp --silent -- "${dir}/outside/new-elf-binary" "${dir}/wrappers/${KEPT_NAME}" && printf '%s' 'true')"
+
+  dir="${root}/caps-setcap-fails"
+  make_caps_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  STUB_SETCAP_VERIFY_EXIT=1
+  STUB_SETCAP_APPLY_EXIT=1
+  run_apply_caps "${dir}"
+  STUB_SETCAP_APPLY_EXIT=0
+  check 'setcap fails: exits non-zero' "$([[ "${rc}" -ne 0 ]] && printf '%s' 'true')"
+  check 'setcap fails: previous wrapper and stamp kept' \
+    "$([[ "$(< "${dir}/wrappers/${KEPT_NAME}")" == 'capped copy'
+      && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
+  check 'setcap fails: no temp file left' "$([[ "$(entry_count "${dir}/wrappers")" -eq 2 ]] && printf '%s' 'true')"
 
   # argument validation (exit happens in capture's background subshell)
   capture validate_args
