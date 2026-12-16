@@ -175,7 +175,21 @@ command -v 'appman' > /dev/null 2>&1 && complete -W "$(cat "${XDG_DATA_HOME}/app
 # parses the local justfile (recipe-aware), better than just's static one.
 # shellcheck disable=SC1090  # completions generated at runtime; no file to follow
 command -v 'carapace' > /dev/null 2>&1 && source <(carapace _carapace)
-command -v 'batpipe' > /dev/null 2>&1 && eval "$(batpipe)"
+# batpipe's documented setup is `eval "$(batpipe)"`, which prints these same
+# settings. Set them directly instead: batpipe detects the shell by passing its
+# parent's command line to awk as a printf format, so any `%` in that command
+# line makes awk print errors at shell start (upstream bat-extras, unfixed in
+# v2024.08.24). Its output also pins LESSOPEN to a /nix/store path, which breaks
+# open shells once garbage collection removes that build, and appends -R to LESS
+# again in every nested shell.
+if command -v 'batpipe' > /dev/null 2>&1; then
+  export LESSOPEN='|batpipe %s'
+  unset -v LESSCLOSE
+  if [[ " ${LESS:-} " != *' -R '* ]]; then
+    export LESS="${LESS:+${LESS} }-R"
+  fi
+  export BATPIPE='color'
+fi
 # shellcheck disable=SC1090  # completions generated at runtime; no file to follow
 command -v 'kubectl' > /dev/null 2>&1 && source <(kubectl completion bash)
 # shellcheck disable=SC1090  # completions generated at runtime; no file to follow
