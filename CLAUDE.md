@@ -426,8 +426,10 @@ preflight that re-checks the baked distro flags;
 `run_after_50-set-xdg-defaults.sh`, which re-reads the runtime
 `$BROWSER` / `$TERMINAL` / `$FILE_MANAGER` / `$VISUAL` on every apply;
 `run_after_60-repair-pre-commit-hooks.sh`, which repairs this repo's git
-hooks; and `run_after_70-apply-claude-config.sh.tmpl`, which applies the
-Claude config instance) always report as pending, so
+hooks; `run_after_70-apply-claude-config.sh.tmpl`, which applies the
+Claude config instance; and `run_after_80-import-atuin-history.sh`, which
+imports bash history into atuin once per host behind a marker file) always
+report as pending, so
 bare `chezmoi verify` exits 1 even with zero real drift. Use
 `--exclude=scripts` for a real drift signal (the justfile recipes already do):
 
@@ -551,12 +553,13 @@ than by the repo they come from:
   nothing else validates either file).
 - **Local test suites** — `pin-digest-provenance-test` runs
   `.dev/check-pin-digest-provenance.test.sh`, and `xdg-defaults-self-test`,
-  `pre-commit-hooks-self-test` and `claude-config-apply-self-test` run the
-  `--self-test` tables built into
+  `pre-commit-hooks-self-test`, `claude-config-apply-self-test`, and
+  `atuin-import-self-test` run the `--self-test` tables built into
   `.chezmoiscripts/run_after_50-set-xdg-defaults.sh`,
-  `.chezmoiscripts/run_after_60-repair-pre-commit-hooks.sh` and
+  `.chezmoiscripts/run_after_60-repair-pre-commit-hooks.sh`,
   `.chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl` (rendered through
-  `chezmoi execute-template` first, because it is a template).
+  `chezmoi execute-template` first, because it is a template), and
+  `.chezmoiscripts/run_after_80-import-atuin-history.sh`.
   `chezmoi-claude-test` runs `.dev/chezmoi-claude.test.sh`, the suite for the
   `chezmoi-claude` wrapper, and `encrypted-templates-env-test` runs
   `.dev/check-encrypted-templates-env.test.sh`. These are the repo's own tests, not third-party

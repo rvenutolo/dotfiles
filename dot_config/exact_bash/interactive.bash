@@ -196,6 +196,10 @@ fi
 command -v 'mise' > /dev/null 2>&1 && eval "$(mise activate bash)"
 command -v 'direnv' > /dev/null 2>&1 && eval "$(direnv hook bash)"
 
+# after fzf's key bindings, so atuin takes over Ctrl-R, and before starship,
+# which must stay last
+command -v 'atuin' > /dev/null 2>&1 && eval "$(atuin init bash)"
+
 # put this last as starship_preexec() will run before every command after this
 command -v 'starship' > /dev/null 2>&1 && eval "$(starship init bash)"
 
