@@ -43,12 +43,13 @@ readonly -a CLEAN_GIT=(
 )
 # Self-test fixtures: the file every fixture repo starts with, the branch a
 # clone is moved to, the file and commit the remote gains ahead of the clone,
-# the mode of the stub commands, and how log writes the WARN level.
+# the mode of the stub commands, and how log writes the WARN and ERROR levels.
 readonly FIXTURE_FILE='file.txt'
 readonly FIXTURE_BRANCH='topic'
 readonly UPSTREAM_COMMIT='two'
 readonly STUB_MODE='755'
 readonly WARN_FIELD='WARN  '
+readonly ERROR_FIELD='ERROR '
 
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
@@ -234,7 +235,9 @@ function sha_of() {
 # first on its PATH, and record its exit status and combined output. A function
 # run left of || or && runs with set -e off throughout, so an unguarded failing
 # command would pass unseen; in the background set -e applies as on a live
-# apply, and wait hands back the status, which is the result under test.
+# apply, and wait hands back the status, which is the result under test. The
+# braces make a failing command fire the ERR trap as it does inside main; run
+# bare, the background job's own command never fires it.
 # @arg $@ command Command and its arguments.
 # @set rc Exit status of the command: self_test's local, reached through dynamic scope.
 # @set output Its stdout and stderr: self_test's local, reached the same way.
@@ -242,7 +245,7 @@ function capture() {
   local -r out_file="${self_test_root}/capture.out"
   rc=0
   # The stubs shadow the real chezmoi and timeout for this command only.
-  PATH="${self_test_root}/bin:${PATH}" "$@" > "${out_file}" 2>&1 &
+  { PATH="${self_test_root}/bin:${PATH}" "$@"; } > "${out_file}" 2>&1 &
   wait "$!" || rc=$?
   output="$(< "${out_file}")"
 }
@@ -469,11 +472,17 @@ STUB
   make_fixture "${dir}"
   STUB_CHEZMOI_INIT_EXIT=1 run_apply "${dir}"
   check 'init fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && printf '%s' 'true')"
+  check 'init fails: one ERROR line and no ERR trap line' \
+    "$([[ "${output}" == *"${ERROR_FIELD}claude-config: chezmoi init failed"* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
   check 'init fails: init logged, apply never run' \
     "$([[ "$(< "${STUB_CHEZMOI_LOG}")" == init\ * && "$(< "${STUB_CHEZMOI_LOG}")" != *apply* ]] \
       && printf '%s' 'true')"
   STUB_CHEZMOI_APPLY_EXIT=1 run_apply "${dir}"
   check 'apply fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && printf '%s' 'true')"
+  check 'apply fails: one ERROR line and no ERR trap line' \
+    "$([[ "${output}" == *"${ERROR_FIELD}claude-config: chezmoi apply failed"* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
   check 'apply fails: init and apply both ran' "$(init_then_apply_logged "${dir}")"
 
   # argument validation (exit happens in capture's background subshell)
@@ -485,12 +494,12 @@ STUB
   for arg_case in '--selftest' '--help' ''; do
     capture validate_args "${arg_case}"
     check "argument '${arg_case}': exit ${EXIT_USAGE} with one usage line" \
-      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *"${ERROR_FIELD}usage: "* && "${output}" != *$'\n'* ]] \
         && printf '%s' 'true')"
   done
   capture validate_args "${SELF_TEST_FLAG}" extra
   check "--self-test with an extra argument: exit ${EXIT_USAGE} with one usage line" \
-    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *"${ERROR_FIELD}usage: "* && "${output}" != *$'\n'* ]] \
       && printf '%s' 'true')"
 
   if ((failures > 0)); then
