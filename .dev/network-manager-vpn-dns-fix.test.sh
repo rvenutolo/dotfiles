@@ -58,8 +58,8 @@ err=''
 writes=''
 reads=0
 tmp_left=''
-# Exit status of the stub resolvectl's domain read.
-stub_read_exit=0
+# How many of the stub resolvectl's first domain reads fail.
+stub_failed_reads=0
 
 # @description Write one timestamped, levelled line to stderr.
 # @arg $1 level
@@ -186,7 +186,7 @@ function run_script() {
     path="${tmp_root}/bin:${path}"
   fi
   status=0
-  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" "STUB_READ_EXIT=${stub_read_exit}" \
+  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" "STUB_FAILED_READS=${stub_failed_reads}" \
     "${BASH}" "${script}" "${args[@]}" < /dev/null > /dev/null 2> "${dir}/stderr" || status=$?
   err="$(< "${dir}/stderr")"
   writes="$(< "${dir}/writes")"
@@ -236,7 +236,11 @@ if [[ "$1" == 'domain' && $# -eq 2 ]]; then
     listing="${STUB_DIR}/listings/${#listings[@]}"
   fi
   printf '%s' "$(< "${listing}")"
-  exit "${STUB_READ_EXIT}"
+  if ((reads <= STUB_FAILED_READS)); then
+    printf '%s\n' 'stub read failure' >&2
+    exit 1
+  fi
+  exit 0
 fi
 printf '%s\n' "$*" >> "${STUB_DIR}/writes"
 STUB
@@ -295,6 +299,22 @@ STUB
   report "catch-all never arrives: ${MAX_ATTEMPTS} reads, warns, exits 0 without writing" \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${reads}" -eq "${MAX_ATTEMPTS}" && -z "${writes}"
       && "${err}" == *"${INTERFACE} never received ${CATCH_ALL}"* && "${err}" != *$'\n'* ]] && printf '%s' 'true')" \
+    "status=${status} reads=${reads} writes=${writes} err=${err}"
+
+  # A failed read prints a catch-all listing too, so using it would rewrite.
+  stub_failed_reads=1
+  run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
+  report 'resolvectl read fails once: retried, then rewritten' \
+    "$([[ "${status}" -eq "${EXIT_OK}" && "${reads}" -eq 2 && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
+    "status=${status} reads=${reads} writes=${writes} err=${err}"
+
+  stub_failed_reads="${MAX_ATTEMPTS}"
+  run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
+  stub_failed_reads=0
+  report "resolvectl read keeps failing: ${MAX_ATTEMPTS} reads, exit 1, one ERROR line naming resolvectl" \
+    "$([[ "${status}" -eq "${EXIT_FAILED}" && "${reads}" -eq "${MAX_ATTEMPTS}" && -z "${writes}"
+      && "${err}" == *"ERROR resolvectl domain ${INTERFACE} failed"*'stub read failure'*
+      && "${err}" != *$'\n'* ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   local -r empty_script="${tmp_root}/empty-script.sh"
