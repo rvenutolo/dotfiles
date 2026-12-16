@@ -6,33 +6,86 @@
   .chezmoi.toml.tmpl and run_onchange_before_00-install-packages.sh.tmpl.
   run_before_ (no once/onchange): drift can appear at any time. Runs
   alphabetically after 00-install-packages and 01-get-keys among the
-  before-scripts; a die here still aborts the apply before any file lands. */ -}}
+  before-scripts; a failure here still aborts the apply before any file lands. */ -}}
 #!/usr/bin/env bash
 
+# Check that the distro flags baked into chezmoi's config (is_arch, is_debian,
+# is_fedora) match the live /etc/os-release, and fail with a fix hint when they
+# do not.
+#
+# Runs before every chezmoi apply (run_before_ prefix), ahead of any file
+# landing, since the flags can go stale at any time.
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
-trap 'printf "error: line %s (exit %d): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 readonly BAKED_IS_ARCH='{{ .is_arch }}'
 readonly BAKED_IS_DEBIAN='{{ .is_debian }}'
 readonly BAKED_IS_FEDORA='{{ .is_fedora }}'
 
-function die() {
-  printf '\033[0;31mDIE: %s (at %s:%s line %s)\033[0m\n' \
-    "$*" "${BASH_SOURCE[1]}" "${FUNCNAME[1]}" "${BASH_LINENO[0]}" >&2
-  exit 1
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
 }
 
 # @description Whether the live os-release ID/ID_LIKE matches a distro family.
-# @arg $1 string Distro family id: arch, debian, or fedora.
+# @arg $1 family Distro family id: arch, debian, or fedora.
+# @arg $2 os_id Live os-release ID.
+# @arg $3 os_id_like Live os-release ID_LIKE, space-separated.
+# @exitcode 0 if the family matches, 1 otherwise.
 function live_family_is() {
   local -r family="$1"
-  if [[ "${OS_ID}" == "${family}" ]]; then
+  local -r os_id="$2"
+  local -r os_id_like="$3"
+  if [[ "${os_id}" == "${family}" ]]; then
     return 0
   fi
-  [[ " ${OS_ID_LIKE} " == *" ${family} "* ]]
+  [[ " ${os_id_like} " == *" ${family} "* ]]
 }
 
+# @description Compare the baked distro flags with the live os-release, and
+# exit 1 with an ERROR line on any mismatch.
+# @noargs
+# @stderr One ERROR line naming the mismatch and the fix.
+# @exitcode 0 if the flags match, 1 otherwise.
 function main() {
   local os_id='' os_id_like=''
   if [[ -r '/etc/os-release' ]]; then
@@ -41,8 +94,7 @@ function main() {
     # shellcheck disable=SC1091  # runtime system file
     os_id_like="$(source '/etc/os-release' && printf '%s' "${ID_LIKE:-}")"
   fi
-  readonly OS_ID="${os_id}"
-  readonly OS_ID_LIKE="${os_id_like}"
+  readonly os_id os_id_like
 
   local -i baked_true_count=0
   local flag
@@ -52,12 +104,15 @@ function main() {
     fi
   done
   if ((baked_true_count != 1)); then
-    die "expected exactly one distro flag true, got ${baked_true_count} (is_arch=${BAKED_IS_ARCH} is_debian=${BAKED_IS_DEBIAN} is_fedora=${BAKED_IS_FEDORA}) - unsupported distro or stale config; rerun 'chezmoi init'"
+    local -r flags="is_arch=${BAKED_IS_ARCH} is_debian=${BAKED_IS_DEBIAN} is_fedora=${BAKED_IS_FEDORA}"
+    local -r hint="unsupported distro or stale config; rerun 'chezmoi init'"
+    log_err "expected exactly one distro flag true, got ${baked_true_count} (${flags}) - ${hint}"
+    exit 1
   fi
 
   local family baked live
   for family in 'arch' 'debian' 'fedora'; do
-    if live_family_is "${family}"; then
+    if live_family_is "${family}" "${os_id}" "${os_id_like}"; then
       live='true'
     else
       live='false'
@@ -66,10 +121,14 @@ function main() {
       'arch') baked="${BAKED_IS_ARCH}" ;;
       'debian') baked="${BAKED_IS_DEBIAN}" ;;
       'fedora') baked="${BAKED_IS_FEDORA}" ;;
-      *) die "unreachable family: ${family}" ;;
+      *)
+        log_err "unreachable family: ${family}"
+        exit 1
+        ;;
     esac
     if [[ "${live}" != "${baked}" ]]; then
-      die "baked is_${family}=${baked} but live /etc/os-release says ${live} - stale flags; rerun 'chezmoi init'"
+      log_err "baked is_${family}=${baked} but live /etc/os-release says ${live} - stale flags; rerun 'chezmoi init'"
+      exit 1
     fi
   done
 }

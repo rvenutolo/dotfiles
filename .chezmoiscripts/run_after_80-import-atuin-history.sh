@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
 
-if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
-  printf '%s\n' 'bash 4.4+ required' >&2
-  exit 1
-fi
-
-set -Eeuo pipefail
-shopt -s inherit_errexit
-IFS=$'\n\t'
-trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
-
 # Import this host's bash history into atuin, once, then leave a marker so later
 # applies skip it.
 #
@@ -18,18 +8,64 @@ trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}"
 # host. A host without atuin, or without a bash history file yet, is skipped
 # and retried on the next apply. A failed import fails the apply and writes no
 # marker, so it is retried too.
+#
+# Runs with no arguments from chezmoi; --self-test runs the built-in suite
+# (the atuin-import-self-test pre-commit hook).
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+
+# Where the history file and the import marker live under XDG_STATE_HOME.
+readonly HISTORY_REL='bash/history'
+readonly MARKER_REL='atuin/bash-history-imported'
+readonly SELF_TEST_FLAG='--self-test'
+readonly EXIT_USAGE=2
 
 # Self-test scratch directory, removed by the EXIT trap self_test arms.
 tmp_root=''
 
-# @description Log a timestamped message to stderr.
-# @arg $1 level Severity label (INFO, WARN).
-# @arg $2 message Text to log.
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
 function log() {
-  printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
 }
-function log_info() { log 'INFO' "$*"; }
-function log_warn() { log 'WARN' "$*"; }
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
 
 # @description Import a bash history file into atuin unless already done.
 # @arg $1 histfile Bash history file to import.
@@ -61,12 +97,16 @@ function import_history() {
 # @description Record one self-test result.
 # @arg $1 desc Case description.
 # @arg $2 ok "true" if the case passed.
-# @set failures Incremented when the case failed.
+# @set failures Incremented when the case failed: self_test's local, which
+# bash's dynamic scope makes visible here.
+# @stdout One ok or FAIL line.
 function check() {
-  if [[ "$2" == 'true' ]]; then
-    printf 'ok   %s\n' "$1"
+  local -r desc="$1"
+  local -r ok="$2"
+  if [[ "${ok}" == 'true' ]]; then
+    printf 'ok   %s\n' "${desc}"
   else
-    printf 'FAIL %s\n' "$1"
+    printf 'FAIL %s\n' "${desc}"
     failures=$((failures + 1))
   fi
 }
@@ -75,11 +115,11 @@ function check() {
 # and exit.
 # The real atuin is never run: PATH holds only the stub and the tools
 # import_history needs.
-# @set failures Count of failed cases.
+# @noargs
 # @set tmp_root Scratch directory, removed on exit.
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
-  failures=0
+  local failures=0
   trap '[[ -z "${tmp_root}" ]] || rm --recursive --force -- "${tmp_root}"' EXIT
   tmp_root="$(mktemp --directory)"
   local -r root="${tmp_root}"
@@ -88,7 +128,7 @@ function self_test() {
   local -r calls="${root}/calls"
   local -r exit_code="${root}/exit-code"
   local -r histfile="${root}/history"
-  local -r marker="${root}/state/atuin/bash-history-imported"
+  local -r marker="${root}/state/${MARKER_REL}"
   mkdir --parents -- "${tools}" "${stub}"
   local tool tool_path
   for tool in 'date' 'mkdir' 'touch'; do
@@ -135,7 +175,7 @@ STUB
   check 'marker present skips import' \
     "$([[ "${rc}" == 0 && "${#call_lines[@]}" == 1 ]] && printf 'true')"
 
-  local -r fail_marker="${root}/state-fail/atuin/bash-history-imported"
+  local -r fail_marker="${root}/state-fail/${MARKER_REL}"
   printf '1\n' > "${exit_code}"
   rc=0
   output="$( (PATH="${stub}:${tools}" && import_history "${histfile}" "${fail_marker}") 2>&1)" || rc=$?
@@ -146,8 +186,7 @@ STUB
   script_path="$(realpath -- "${BASH_SOURCE[0]}")"
   readonly script_path
   local -r interactive="${script_path%/*}/../dot_config/exact_bash/interactive.bash"
-  # shellcheck disable=SC2016 # literal line expected in interactive.bash
-  local -r histfile_line='export HISTFILE="${XDG_STATE_HOME}/bash/history"'
+  local -r histfile_line="export HISTFILE=\"\${XDG_STATE_HOME}/${HISTORY_REL}\""
   check 'HISTFILE matches interactive.bash' \
     "$([[ -r "${interactive}" ]] && grep --quiet --line-regexp --fixed-strings -- "${histfile_line}" "${interactive}" \
       && printf 'true')"
@@ -166,26 +205,28 @@ STUB
 # @stderr One-line usage message when an argument is not accepted.
 # @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
 function validate_args() {
+  local -r mode="${1:-}"
   if (($# == 0)); then
     return 0
   fi
-  if (($# == 1)) && [[ "$1" == '--self-test' ]]; then
+  if (($# == 1)) && [[ "${mode}" == "${SELF_TEST_FLAG}" ]]; then
     return 0
   fi
-  printf 'usage: run_after_80-import-atuin-history.sh [--self-test]\n' >&2
-  exit 2
+  log_err "usage: run_after_80-import-atuin-history.sh [${SELF_TEST_FLAG}]"
+  exit "${EXIT_USAGE}"
 }
 
 # @description Import bash history into atuin, or run the self-test.
-# @arg $@ args Nothing, or --self-test.
-# @exitcode 0 on success or skip, 2 for an unexpected argument, non-zero when the import fails.
+# @arg $1 mode Optional --self-test.
+# @exitcode 0 on success or skip, non-zero when the import or the self-test fails.
 function main() {
-  validate_args "$@"
-  if [[ "${1:-}" == '--self-test' ]]; then
+  local -r mode="${1:-}"
+  if [[ "${mode}" == "${SELF_TEST_FLAG}" ]]; then
     self_test
   fi
   local -r state="${XDG_STATE_HOME:-${HOME}/.local/state}"
-  import_history "${state}/bash/history" "${state}/atuin/bash-history-imported"
+  import_history "${state}/${HISTORY_REL}" "${state}/${MARKER_REL}"
 }
 
+validate_args "$@"
 main "$@"

@@ -1,37 +1,81 @@
 #!/usr/bin/env bash
 
-set -Eeuo pipefail
-IFS=$'\n\t'
-trap 'printf "error: line %s (exit %d): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+# Download the passphrase-encrypted age identity and the age-encrypted SSH
+# keypair, check each against its pinned SHA-256, and decrypt them into the keys
+# directory; the identity's passphrase is asked for on the terminal.
+#
+# Runs once per host from chezmoi init or apply (run_once_before_ prefix),
+# before any file lands, since encrypted targets need the identity. Files
+# already in the keys directory are kept.
 
-function log() {
-  printf '\033[0;32m[%s %s] %s\033[0m\n' "$(date +%T)" "${0##*/}" "$*" >&2
-}
-
-function die() {
-  printf '\033[0;31mDIE: %s (at %s:%s line %s)\033[0m\n' \
-    "$*" "${BASH_SOURCE[1]}" "${FUNCNAME[1]}" "${BASH_LINENO[0]}" >&2
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
   exit 1
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+
+readonly KEYS_DIR="${HOME}/{{ .paths.keys_dir }}"
+readonly AGE_PRIVATE_KEY_FILE="${HOME}/{{ .paths.age_private_key_file }}"
+readonly CRYPT_KEYS_URL='https://raw.githubusercontent.com/rvenutolo/crypt/main/keys'
+readonly AGE_KEY_SHA256='{{ .checksums.crypt_age_key }}'
+declare -rA KEY_FILE_SHA256=(
+  ['id_ed25519']='{{ .checksums.crypt_id_ed25519 }}'
+  ['id_ed25519.pub']='{{ .checksums.crypt_id_ed25519_pub }}'
+)
+readonly MAX_PASSPHRASE_TRIES=5
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
 }
 
-function executable_exists() {
-  local -r cmd="$1"
-  command -v "${cmd}" > /dev/null 2>&1
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
 }
 
-function file_exists() {
-  local -r path="$1"
-  [[ -f "${path}" ]]
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
 }
 
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Download a URL non-interactively.
+# @arg $@ args curl arguments, ending with the URL.
+# @stdout The downloaded content.
 function download() {
   curl --disable --fail --silent --location --show-error "$@"
 }
 
-# @description Verify downloaded content against an expected SHA-256; die on mismatch.
-# @arg $1 string Human-readable name of the file being verified
-# @arg $2 string Expected SHA-256 (64 lowercase hex chars)
-# @arg $3 string Content to verify
+# @description Verify downloaded content against an expected SHA-256; exit 1 on mismatch.
+# @arg $1 name Human-readable name of the file being verified
+# @arg $2 expected Expected SHA-256 (64 lowercase hex chars)
+# @arg $3 content Content to verify
+# @stderr One ERROR line on mismatch.
 function verify_checksum() {
   local -r name="$1"
   local -r expected="$2"
@@ -40,80 +84,85 @@ function verify_checksum() {
   actual="$(sha256sum <<< "${content}")"
   actual="${actual%% *}"
   if [[ "${actual}" != "${expected}" ]]; then
-    die "checksum mismatch for ${name}: expected ${expected}, got ${actual}"
+    log_err "checksum mismatch for ${name}: expected ${expected}, got ${actual}"
+    exit 1
   fi
 }
 
 # @description Decrypt the passphrase-protected age identity, allowing
-# MAX_PASSPHRASE_TRIES attempts; die at once when stdin is not a terminal, as
+# MAX_PASSPHRASE_TRIES attempts; exit 1 at once when stdin is not a terminal, as
 # age then cannot ask for the passphrase.
-# @arg $1 string Encrypted identity content
-# @arg $2 string Output path for the decrypted identity
+# @arg $1 content Encrypted identity content
+# @arg $2 output Output path for the decrypted identity
+# @stderr One ERROR line when there is no terminal or every attempt failed.
 function decrypt_age_key() {
   local -r content="$1"
   local -r output="$2"
   if [[ ! -t 0 ]]; then
-    die "decrypting ${output} needs a terminal for the passphrase"
+    log_err "decrypting ${output} needs a terminal for the passphrase"
+    exit 1
   fi
   local -i tries=0
   until age --decrypt --output "${output}" <<< "${content}"; do
     tries=$((tries + 1))
     if ((tries >= MAX_PASSPHRASE_TRIES)); then
-      die "decrypting ${output} failed after ${MAX_PASSPHRASE_TRIES} tries"
+      log_err "decrypting ${output} failed after ${MAX_PASSPHRASE_TRIES} tries"
+      exit 1
     fi
   done
 }
 
-readonly KEYS_DIR="${HOME}/{{ .paths.keys_dir }}"
-readonly AGE_PRIVATE_KEY_FILE="${HOME}/{{ .paths.age_private_key_file }}"
-readonly AGE_KEY_SHA256='{{ .checksums.crypt_age_key }}'
-readonly MAX_PASSPHRASE_TRIES=5
-declare -rA KEY_FILE_SHA256=(
-  ['id_ed25519']='{{ .checksums.crypt_id_ed25519 }}'
-  ['id_ed25519.pub']='{{ .checksums.crypt_id_ed25519_pub }}'
-)
-
+# @description Fetch and decrypt every key missing from the keys directory, then
+# make the directory private to the user.
+# @noargs
+# @exitcode 0 on success, 1 when a tool is missing, a download is empty, a
+# checksum does not match, or the identity cannot be decrypted.
 function main() {
-  if ! executable_exists 'age'; then
-    die 'age not found'
+  if ! command -v 'age' > /dev/null 2>&1; then
+    log_err 'age not found'
+    exit 1
   fi
 
-  if ! executable_exists 'curl'; then
-    die 'curl not found'
+  if ! command -v 'curl' > /dev/null 2>&1; then
+    log_err 'curl not found'
+    exit 1
   fi
 
-  mkdir --parents "${KEYS_DIR}"
+  mkdir --parents -- "${KEYS_DIR}"
 
-  if ! file_exists "${AGE_PRIVATE_KEY_FILE}"; then
-    log "Downloading: ${AGE_PRIVATE_KEY_FILE}"
+  if [[ ! -f "${AGE_PRIVATE_KEY_FILE}" ]]; then
+    log_info "Downloading: ${AGE_PRIVATE_KEY_FILE}"
     local age_key_content
-    age_key_content="$(download 'https://raw.githubusercontent.com/rvenutolo/crypt/main/keys/age.key')"
+    age_key_content="$(download "${CRYPT_KEYS_URL}/age.key")"
+    readonly age_key_content
     if [[ -n "${age_key_content}" ]]; then
       verify_checksum 'age.key' "${AGE_KEY_SHA256}" "${age_key_content}"
-      log "Decrypting: ${AGE_PRIVATE_KEY_FILE}"
+      log_info "Decrypting: ${AGE_PRIVATE_KEY_FILE}"
       decrypt_age_key "${age_key_content}" "${AGE_PRIVATE_KEY_FILE}"
     else
-      die 'age key file content is empty'
+      log_err 'age key file content is empty'
+      exit 1
     fi
   fi
 
   local filename key_file key_contents
   for filename in 'id_ed25519' 'id_ed25519.pub'; do
     key_file="${KEYS_DIR}/${filename}"
-    if ! file_exists "${key_file}"; then
-      log "Downloading: ${key_file}"
-      key_contents="$(download "https://raw.githubusercontent.com/rvenutolo/crypt/main/keys/${filename}")"
+    if [[ ! -f "${key_file}" ]]; then
+      log_info "Downloading: ${key_file}"
+      key_contents="$(download "${CRYPT_KEYS_URL}/${filename}")"
       if [[ -n "${key_contents}" ]]; then
         verify_checksum "${filename}" "${KEY_FILE_SHA256[${filename}]}" "${key_contents}"
-        log "Decrypting: ${key_file}"
+        log_info "Decrypting: ${key_file}"
         age --decrypt --identity "${AGE_PRIVATE_KEY_FILE}" --output "${key_file}" <<< "${key_contents}"
       else
-        die "${filename} content is empty"
+        log_err "${filename} content is empty"
+        exit 1
       fi
     fi
   done
 
-  chmod --recursive u=rwX,go= "${KEYS_DIR}"
+  chmod --recursive u=rwX,go= -- "${KEYS_DIR}"
 }
 
 main "$@"
