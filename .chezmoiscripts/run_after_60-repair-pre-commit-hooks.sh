@@ -27,6 +27,13 @@ readonly EXEC_REGEX='^exec /nix/store/[^/]+/bin/pre-commit( .*)$'
 # assignment, so a store path in it is inert.
 readonly INERT_PREFIX='INSTALL_PYTHON='
 readonly EXIT_USAGE=2
+# A git hook exports variables such as GIT_DIR that redirect git to another
+# repository; inherited here, they would aim the hooks lookup at the wrong
+# repo, so they are unset.
+readonly -a CLEAN_GIT=(
+  env --unset=GIT_DIR --unset=GIT_WORK_TREE --unset=GIT_INDEX_FILE
+  --unset=GIT_OBJECT_DIRECTORY --unset=GIT_COMMON_DIR --unset=GIT_PREFIX git
+)
 
 # @description Log a timestamped message to stderr.
 # @arg $1 level Severity label (INFO, WARN, ERROR).
@@ -263,7 +270,9 @@ function main() {
     exit 0
   fi
   local hooks_dir
-  if ! hooks_dir="$(git -C "${source_dir}" rev-parse --path-format=absolute --git-path hooks 2> /dev/null)"; then # -C: no long-form equivalent
+  # -C: no long-form equivalent
+  if ! hooks_dir="$("${CLEAN_GIT[@]}" -C "${source_dir}" rev-parse --path-format=absolute --git-path hooks \
+    2> /dev/null)"; then
     log::warn "pre-commit hooks: ${source_dir} is not a git repo; skipping"
     exit 0
   fi
