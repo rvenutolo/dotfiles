@@ -76,9 +76,10 @@ readonly TERMINAL_HANDLERS=('x-scheme-handler/terminal')
 
 readonly FILE_MANAGER_HANDLERS=('inode/directory')
 
-# Seconds xdg-settings may run before it is treated as hung. Not readonly:
-# self_test lowers it.
-XDG_SETTINGS_TIMEOUT_SECS=30
+# Seconds xdg-settings may run before it is treated as hung.
+readonly XDG_SETTINGS_TIMEOUT_SECS=30
+# timeout(1)'s exit status when it kills the command.
+readonly TIMEOUT_EXIT_STATUS=124
 
 # XDG application search paths (mirrors xdg-mime's own lookup order).
 readonly XDG_APP_DIRS=(
@@ -273,7 +274,7 @@ function set_browser_via_xdg_settings() {
     || status=$?
   case "${status}" in
     0) log::info "browser: set ${desktop} via xdg-settings" ;;
-    124) log::warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS); mime defaults still applied" ;;
+    "${TIMEOUT_EXIT_STATUS}") log::warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS); mime defaults still applied" ;;
     *) log::warn "browser: xdg-settings rejected ${desktop}; mime defaults still applied" ;;
   esac
   return 0
@@ -282,12 +283,12 @@ function set_browser_via_xdg_settings() {
 # @description Report .desktop ids referenced by mimeapps.list that do not
 # exist on this host. Report-only by design: the script runs on every apply,
 # so pruning would fight any handler set in a GUI between applies, and cannot
-# tell rot from an app mid-reinstall. Never modifies the file.
-# @arg $1 file Optional path; defaults to
+# tell rot from an app mid-reinstall. Never modifies the file. Reads
 # ${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list, where xdg-mime writes it.
+# @noargs
 # @exitcode 0 always.
 function scan_stale_handlers() {
-  local -r file="${1:-${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list}"
+  local -r file="${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list"
   if [[ ! -r "${file}" ]]; then
     return 0
   fi
@@ -358,6 +359,19 @@ function run_script() {
   # PATH puts the xdg-mime and xdg-settings stubs ahead of the real ones.
   env --unset=XDG_DATA_DIRS HOME="${dir}/home" XDG_CONFIG_HOME="${dir}/home/.config" \
     STUB_CALLS="${dir}/calls" PATH="${dir}/bin:${PATH}" bash -- "${script}" "$@"
+}
+
+# @description Run scan_stale_handlers in a subshell with HOME and
+# XDG_CONFIG_HOME pointed into a fixture directory.
+# @arg $1 dir Directory holding home/ and config/.
+# @stderr scan_stale_handlers' report.
+function scan_stale_handlers_in() {
+  local -r dir="$1"
+  (
+    HOME="${dir}/home"
+    XDG_CONFIG_HOME="${dir}/config"
+    scan_stale_handlers
+  )
 }
 
 # @description Run the built-in test suite. No system state is touched.
@@ -533,20 +547,25 @@ debian-xterm.desktop' \
   unset STUB_VAR_VALUE
 
   # scan_stale_handlers is report-only: it must never modify the file.
-  local fixture
-  fixture="$(mktemp)"
-  cat > "${fixture}" << 'FIXTURE'
+  local scan_dir
+  scan_dir="$(mktemp --directory)"
+  readonly scan_dir
+  mkdir -- "${scan_dir}/config" "${scan_dir}/home"
+  local -r mimeapps="${scan_dir}/config/mimeapps.list"
+  cat > "${mimeapps}" << 'FIXTURE'
 [Default Applications]
 text/html=alive.desktop
 inode/directory=dead.desktop;
 x-scheme-handler/http=alive.desktop;alsodead.desktop;
 not a valid line at all
 FIXTURE
-  local -r fixture_before="$(cat "${fixture}")"
+  local fixture_before
+  fixture_before="$(cat -- "${mimeapps}")"
+  readonly fixture_before
   # shellcheck disable=SC2329 # invoked indirectly via scan_stale_handlers, not by name
   function desktop_exists() { [[ "$1" == 'alive.desktop' ]]; }
   local stale_output
-  stale_output="$(scan_stale_handlers "${fixture}" 2>&1 > /dev/null || true)"
+  stale_output="$(scan_stale_handlers_in "${scan_dir}" 2>&1 > /dev/null || true)"
   if [[ "${stale_output}" == *'dead.desktop'* && "${stale_output}" == *'alsodead.desktop'*
     && "${stale_output}" != *'alive.desktop'* ]]; then
     printf 'ok   scan_stale_handlers reports only dead handlers\n'
@@ -554,25 +573,27 @@ FIXTURE
     printf 'FAIL scan_stale_handlers reports only dead handlers\n  got: %q\n' "${stale_output}"
     failures=$((failures + 1))
   fi
-  if [[ "$(cat "${fixture}")" == "${fixture_before}" ]]; then
+  if [[ "$(cat -- "${mimeapps}")" == "${fixture_before}" ]]; then
     printf 'ok   scan_stale_handlers does not modify the file\n'
   else
     printf 'FAIL scan_stale_handlers modified the file\n'
     failures=$((failures + 1))
   fi
-  : > "${fixture}"
-  if scan_stale_handlers "${fixture}" 2> /dev/null; then
+  : > "${mimeapps}"
+  if scan_stale_handlers_in "${scan_dir}" 2> /dev/null; then
     printf 'ok   scan_stale_handlers tolerates an empty file\n'
   else
     printf 'FAIL scan_stale_handlers failed on an empty file\n'
     failures=$((failures + 1))
   fi
-  if scan_stale_handlers "${fixture}.does-not-exist" 2> /dev/null; then
+  rm --force -- "${mimeapps}"
+  if scan_stale_handlers_in "${scan_dir}" 2> /dev/null; then
     printf 'ok   scan_stale_handlers tolerates a missing file\n'
   else
     printf 'FAIL scan_stale_handlers failed on a missing file\n'
     failures=$((failures + 1))
   fi
+  rm --recursive --force -- "${scan_dir:?}"
   local xdg_dir
   xdg_dir="$(mktemp --directory)"
   readonly xdg_dir
@@ -590,48 +611,69 @@ FIXTURE
     failures=$((failures + 1))
   fi
   rm --recursive --force -- "${xdg_dir:?}"
-  rm --force "${fixture}"
   unset -f desktop_exists
 
   # set_browser_via_xdg_settings runs xdg-settings under timeout(1), which
-  # cannot run a shell function, so each case puts a stub executable on PATH.
+  # cannot run a shell function, so each case puts a stub executable on PATH,
+  # in a subshell so the change ends with the case.
   local stub_dir
   stub_dir="$(mktemp --directory)"
-  local -r saved_path="${PATH}"
-  local -r saved_timeout="${XDG_SETTINGS_TIMEOUT_SECS}"
+  readonly stub_dir
+  local -r stub_path="${stub_dir}:${PATH}"
   local -a xs_cases=(
-    'logs INFO on success|exit 0|browser: set firefox.desktop via xdg-settings'
-    'warns when xdg-settings rejects|exit 1|xdg-settings rejected firefox.desktop'
-    'warns and continues when xdg-settings hangs|sleep 10|timed out after 1s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS)'
+    'logs INFO on success|exit 0|INFO  browser: set firefox.desktop via xdg-settings'
+    'warns when xdg-settings rejects|exit 1|WARN  browser: xdg-settings rejected firefox.desktop'
   )
-  local xs_case xs_desc xs_body xs_expect xs_output xs_start
+  local xs_case xs_desc xs_body xs_expect xs_output xs_rc
   for xs_case in "${xs_cases[@]}"; do
     IFS='|' read -r xs_desc xs_body xs_expect <<< "${xs_case}"
     printf '#!/bin/sh\n%s\n' "${xs_body}" > "${stub_dir}/xdg-settings"
-    chmod +x "${stub_dir}/xdg-settings"
-    PATH="${stub_dir}:${saved_path}"
-    XDG_SETTINGS_TIMEOUT_SECS=1
-    xs_start="${SECONDS}"
-    if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" \
-      && [[ "${xs_output}" == *"${xs_expect}"* ]] \
-      && ((SECONDS - xs_start < 5)); then
+    chmod +x -- "${stub_dir}/xdg-settings"
+    xs_rc=0
+    xs_output="$(
+      # PATH puts the xdg-settings stub ahead of the real one.
+      PATH="${stub_path}"
+      set_browser_via_xdg_settings 'firefox.desktop' 2>&1
+    )" || xs_rc=$?
+    if ((xs_rc == 0)) && [[ "${xs_output}" == *"${xs_expect}"* ]]; then
       printf 'ok   set_browser_via_xdg_settings %s\n' "${xs_desc}"
     else
-      printf 'FAIL set_browser_via_xdg_settings %s\n  got: %q\n' "${xs_desc}" "${xs_output:-}"
+      printf 'FAIL set_browser_via_xdg_settings %s\n  exit: %s\n  got: %q\n' "${xs_desc}" "${xs_rc}" "${xs_output}"
       failures=$((failures + 1))
     fi
   done
-  rm --force "${stub_dir}/xdg-settings"
-  PATH="${stub_dir}"
-  if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" && [[ -z "${xs_output}" ]]; then
-    printf 'ok   set_browser_via_xdg_settings skips when xdg-settings is absent\n'
+  # A hung xdg-settings is killed by timeout(1), which then exits
+  # TIMEOUT_EXIT_STATUS; the timeout stub exits with it at once.
+  xs_rc=0
+  xs_output="$(
+    # PATH puts the xdg-settings stub ahead of the real one.
+    PATH="${stub_path}"
+    # shellcheck disable=SC2329 # invoked by set_browser_via_xdg_settings, not by name
+    function timeout() { return "${TIMEOUT_EXIT_STATUS}"; }
+    set_browser_via_xdg_settings 'firefox.desktop' 2>&1
+  )" || xs_rc=$?
+  xs_expect="WARN  browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s"
+  if ((xs_rc == 0)) && [[ "${xs_output}" == *"${xs_expect}"* ]]; then
+    printf 'ok   timeout exit 124 logs WARN and continues\n'
   else
-    printf 'FAIL set_browser_via_xdg_settings skips when xdg-settings is absent\n  got: %q\n' "${xs_output:-}"
+    printf 'FAIL timeout exit 124 logs WARN and continues\n  exit: %s\n  got: %q\n' "${xs_rc}" "${xs_output}"
     failures=$((failures + 1))
   fi
-  PATH="${saved_path}"
-  XDG_SETTINGS_TIMEOUT_SECS="${saved_timeout}"
-  rmdir "${stub_dir}"
+  rm --force -- "${stub_dir:?}/xdg-settings"
+  xs_rc=0
+  xs_output="$(
+    # PATH holds only the now-empty stub directory, so xdg-settings is absent.
+    PATH="${stub_dir}"
+    set_browser_via_xdg_settings 'firefox.desktop' 2>&1
+  )" || xs_rc=$?
+  if ((xs_rc == 0)) && [[ -z "${xs_output}" ]]; then
+    printf 'ok   set_browser_via_xdg_settings skips when xdg-settings is absent\n'
+  else
+    printf 'FAIL set_browser_via_xdg_settings skips when xdg-settings is absent\n  exit: %s\n  got: %q\n' \
+      "${xs_rc}" "${xs_output}"
+    failures=$((failures + 1))
+  fi
+  rmdir -- "${stub_dir}"
 
   # End to end through the real entry point, against a stub home.
   local script e2e_dir e2e_rc
