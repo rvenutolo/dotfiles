@@ -27,6 +27,9 @@ readonly SCRIPT_DIR
 readonly SUBJECT="${SCRIPT_DIR}/../exact_dot_etc/executable_find-etc-symlinks"
 readonly SUBJECT_NAME='find-etc-symlinks'
 readonly EXIT_OK=0
+readonly EXIT_FAILED=1
+# Real tools the script and the stub find-symlinks need.
+readonly -a REAL_TOOLS=('bash' 'date' 'dirname' 'realpath')
 readonly STUB_MODE='755'
 
 tmp_root=''
@@ -102,7 +105,12 @@ function main() {
   # Resolved, so it compares equal to the stub's realpath output.
   tmp_root="$(realpath -- "${scratch}")"
   export STUB_LOG="${tmp_root}/stub.log"
-  mkdir --parents -- "${tmp_root}/etc" "${tmp_root}/elsewhere" "${tmp_root}/bin"
+  mkdir --parents -- "${tmp_root}/etc" "${tmp_root}/elsewhere" "${tmp_root}/bin" "${tmp_root}/tools"
+  local tool tool_path
+  for tool in "${REAL_TOOLS[@]}"; do
+    tool_path="$(command -v "${tool}")"
+    ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
+  done
   cp -- "${SUBJECT}" "${tmp_root}/etc/${SUBJECT_NAME}"
   printf 'conf\n' > "${tmp_root}/etc/a.conf"
   printf 'conf\n' > "${tmp_root}/etc/b.conf"
@@ -114,7 +122,7 @@ shift 2
 realpath -- "$@" >> "${STUB_LOG}"
 STUB
   chmod "${STUB_MODE}" -- "${tmp_root}/bin/find-symlinks"
-  local -r stub_path="${tmp_root}/bin:${PATH}"
+  local -r stub_path="${tmp_root}/bin:${tmp_root}/tools"
 
   run_subject "${tmp_root}/elsewhere" "${stub_path}"
   report 'run from another directory: exits 0' \
@@ -125,6 +133,11 @@ STUB
   run_subject "${tmp_root}/etc" "${stub_path}"
   report 'run from its own directory: searches /etc for its own directory' \
     "$(args_are_own_dir)" "args=$(< "${STUB_LOG}")"
+
+  run_subject "${tmp_root}/elsewhere" "${tmp_root}/tools"
+  report 'find-symlinks missing: exits 1 with one ERROR line naming it' \
+    "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR '*'find-symlinks'* && "${err}" != *$'\n'* ]] \
+      && printf '%s' 'true')" "status=${status} err=${err}"
 
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed > 0)); then
