@@ -37,6 +37,7 @@ readonly SETCAP='/usr/sbin/setcap'
 # The first four bytes of every ELF binary, as od prints them.
 readonly ELF_MAGIC='7f454c46'
 readonly WRAPPER_MODE='755'
+readonly STAMP_MODE='644'
 readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
 # Self-test fixtures: a target that is listed and installed, one installed but
@@ -54,6 +55,9 @@ readonly ELF_HEADER=$'\x7fELF'
 
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
+# The temp file a wrapper or stamp is written to before it is renamed into
+# place; the EXIT trap removes one left by a failure.
+tmp_file=''
 
 # @description Write one timestamped, levelled line to stderr.
 # @arg $1 level Severity label (INFO, WARN, ERROR).
@@ -92,9 +96,13 @@ function log_err() {
   log 'ERROR' "${message}"
 }
 
-# @description Remove the self-test's scratch directory, if one is left.
+# @description Remove a leftover temp file and the self-test's scratch
+# directory, if either is left.
 # @noargs
 function cleanup() {
+  if [[ -n "${tmp_file}" ]]; then
+    rm --force -- "${tmp_file}"
+  fi
   if [[ -n "${self_test_root}" ]]; then
     rm --recursive --force -- "${self_test_root}"
   fi
@@ -200,10 +208,19 @@ function apply_caps() {
     return 0
   fi
 
+  # The copy is capped under a temp name and renamed into place, so the wrapper
+  # on PATH is never missing, partly written, or uncapped, and a failed setcap
+  # leaves the previous wrapper in use.
   log_info "wrapping ${name}: ${target} -> ${wrapper} (${caps})"
-  install --mode="${WRAPPER_MODE}" --no-target-directory "${target}" "${wrapper}"
-  "${setcap}" "${caps}" "${wrapper}"
-  printf '%s\n' "${target}" > "${stamp}"
+  tmp_file="$(mktemp --tmpdir="${wrapper_dir}")"
+  install --mode="${WRAPPER_MODE}" --no-target-directory "${target}" "${tmp_file}"
+  "${setcap}" "${caps}" "${tmp_file}"
+  mv -- "${tmp_file}" "${wrapper}"
+  tmp_file="$(mktemp --tmpdir="${wrapper_dir}")"
+  printf '%s\n' "${target}" > "${tmp_file}"
+  chmod "${STAMP_MODE}" -- "${tmp_file}"
+  mv -- "${tmp_file}" "${stamp}"
+  tmp_file=''
 }
 
 # @description Record one self-test result.
