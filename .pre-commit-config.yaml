@@ -277,6 +277,12 @@ repos:
         language: system
         files: ^(\.dev/ssh-add-unlock\.test\.sh|dot_local/bin/executable_ssh-add-unlock)$
         pass_filenames: false
+      - id: vpn-dns-fix-test
+        name: VPN DNS fix test suite
+        entry: .dev/network-manager-vpn-dns-fix.test.sh
+        language: system
+        files: ^(\.dev/network-manager-vpn-dns-fix\.test\.sh|exact_dot_etc/executable_network-manager-aws-vpn-dns-fix\.tmpl)$
+        pass_filenames: false
       - id: validate-env-test
         name: validate-env test suite
         entry: .dev/validate-env.test.sh

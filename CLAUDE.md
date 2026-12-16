@@ -594,7 +594,11 @@ than by the repo they come from:
   `.dev/find-etc-symlinks.test.sh`, which runs a copy of `find-etc-symlinks`
   from another directory against a stub `find-symlinks`. `ssh-add-unlock-test`
   runs `.dev/ssh-add-unlock.test.sh`, which runs `ssh-add-unlock` with stub
-  `ssh-add`, `ssh-keygen`, and askpass commands. These are the
+  `ssh-add`, `ssh-keygen`, and askpass commands. `vpn-dns-fix-test` runs
+  `.dev/network-manager-vpn-dns-fix.test.sh`, which renders the
+  NetworkManager VPN DNS script with placeholder domains in place of its
+  encrypted list, so it runs in CI and never decrypts, and runs it against a
+  stub `resolvectl`. These are the
   repo's own tests, not third-party linters; a change to any of these scripts
   that breaks its suite fails the commit.
 
