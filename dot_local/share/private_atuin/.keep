@@ -1,0 +1,2 @@
+atuin stores its data under XDG_DATA_HOME only when this directory already exists;
+otherwise it creates ~/.atuin in the home root.
