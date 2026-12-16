@@ -679,6 +679,19 @@ FIXTURE
     printf 'FAIL scan_stale_handlers failed on an empty file\n'
     failures=$((failures + 1))
   fi
+  local scan_rc=0
+  stale_output="$(
+    # shellcheck disable=SC2329 # invoked by scan_stale_handlers, not by name
+    function grep() { return 2; }
+    scan_stale_handlers_in "${scan_dir}" 2>&1 > /dev/null
+  )" || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"WARN  cannot scan ${mimeapps}"* ]]; then
+    printf 'ok   scan_stale_handlers warns when grep cannot read the file\n'
+  else
+    printf 'FAIL scan_stale_handlers warns when grep cannot read the file\n  exit: %s\n  got: %q\n' \
+      "${scan_rc}" "${stale_output}"
+    failures=$((failures + 1))
+  fi
   rm --force -- "${mimeapps}"
   if scan_stale_handlers_in "${scan_dir}" 2> /dev/null; then
     printf 'ok   scan_stale_handlers tolerates a missing file\n'
