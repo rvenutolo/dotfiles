@@ -658,8 +658,11 @@ Facts worth keeping straight before editing it:
   a repoint. Renovate always writes the dereferenced commit, so only a hand-edit
   can produce it. Loud false positive, not a silent gap.
 - **Exit 2 is not exit 1.** A pin shape it cannot parse, an unresolvable base
-  ref, or an unreadable base file exits 2 (could not run), never 0. A gate that
-  cannot read the base must never report OK.
+  ref, an unreadable base or head file, or a side with no scanned file at all
+  exits 2 (could not run), never 0. A gate that cannot read its input must
+  never report OK.
+- **It finds the repo from its own path**, not the working directory, so it
+  scans the whole repo wherever it is run from.
 - Floating-major labels (`# v7`) retarget legitimately, and telling that from a
   repoint needs an upstream reachability probe this offline gate does not do, so
   a moved SHA under one is reported rather than guessed at. Nothing here uses
