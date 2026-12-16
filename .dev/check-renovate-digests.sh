@@ -3,7 +3,8 @@
 # @description Verify every "# renovate:" tagged entry in
 # .chezmoiexternal.toml.tmpl is followed by a `url = ` line containing a
 # pinned 40-hex-char SHA before the next "# renovate:" comment or EOF.
-# Must be run from the repo root.
+# Reads the externals file of the repo it lives in, found from its own path,
+# so it runs the same from any directory.
 #
 # Renovate's custom regex manager compiles matchStrings with RE2, which has
 # no negative lookahead, so the bridge between the "# renovate:" comment and
@@ -23,7 +24,13 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 
-readonly EXTERNALS_FILE='.chezmoiexternal.toml.tmpl'
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
+readonly REPO_ROOT
+readonly EXTERNALS_FILE="${REPO_ROOT}/.chezmoiexternal.toml.tmpl"
 readonly EXIT_CANNOT_RUN=2
 
 # @description Write one timestamped, levelled line to stderr.
