@@ -82,8 +82,11 @@ readonly REPO_ROOT
 readonly BASE_DIR="${BASE_DIR_OVERRIDE:-}"
 readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-${REPO_ROOT}}"
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
-# Name of each side's scanned file list in the temp directory.
+# Names of each side's files in the temp directory: its scanned file list, the
+# content of the file being read, and its pin tuples.
 readonly FILE_LIST_NAME='scanned-files'
+readonly CONTENT_NAME='content'
+readonly TUPLES_NAME='tuples'
 # Bracket-class members spelled out: a range such as `0-9` or `a-z` in a regex
 # can match non-ASCII characters under some UTF-8 locales.
 readonly DIGITS='0123456789'
@@ -275,7 +278,9 @@ function extract_action_pins() {
   local -r pin_re="uses:[[:space:]]+([${UPPER}${LOWER}${DIGITS}._/-]+)@([${HEX}${HEX^^}]{40})[[:space:]]*#[[:space:]]*([^[:space:]]+)"
   local line value
   local -i line_num=0
-  while IFS= read -r line; do
+  # The `-n` test keeps an unterminated last line: content read from a file
+  # can lack its final newline, and base content always does.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line_num=$((line_num + 1))
     if [[ "${line}" =~ ${pin_re} ]]; then
       printf '%s|%s|%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[2],,}"
@@ -309,7 +314,9 @@ function extract_pre_commit_pins() {
   local -r rev_re="^[[:space:]]*rev:[[:space:]]+([${HEX}${HEX^^}]{40})[[:space:]]*#[[:space:]]*frozen:[[:space:]]*([^[:space:]]+)"
   local line repo=''
   local -i line_num=0
-  while IFS= read -r line; do
+  # The `-n` test keeps an unterminated last line: content read from a file
+  # can lack its final newline, and base content always does.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line_num=$((line_num + 1))
     if [[ "${line}" =~ ^[[:space:]]*-[[:space:]]+repo:[[:space:]]+([^[:space:]]+) ]]; then
       repo="${BASH_REMATCH[1]}"
@@ -365,7 +372,9 @@ function extract_tool_pins() {
   # 2: version line seen, an optional sha256 line may follow.
   local -i state=0
   local -i line_num=0
-  while IFS= read -r line; do
+  # The `-n` test keeps an unterminated last line: content read from a file
+  # can lack its final newline, and base content always does.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line_num=$((line_num + 1))
     if ((state == 1)); then
       state=0
@@ -435,7 +444,8 @@ function extract_pins() {
 function collect_tuples() {
   local -r side="$1"
   local -r file_list="${tmp_dir}/${side}-${FILE_LIST_NAME}"
-  local file content
+  local -r content_file="${tmp_dir}/${side}-${CONTENT_NAME}"
+  local file
   case "${side}" in
     head)
       scanned_files_under "${HEAD_DIR}" > "${file_list}"
@@ -449,22 +459,21 @@ function collect_tuples() {
   esac
   [[ -s "${file_list}" ]] || die_op "no scanned files on the ${side} side"
   while IFS= read -r file; do
-    # Captured on its own line rather than nested inside the extract_pins
-    # here-string: a die_op inside a nested command substitution would exit
-    # only that subshell, and extract_pins would then read empty stdin and
-    # return 0 — turning a loud coverage gap into a silent pass.
+    # Written to a file rather than captured with a command substitution: a
+    # die_op inside one exits only that subshell, and the ERR trap of each
+    # shell the exit passes through then adds an error line of its own.
     case "${side}" in
       head)
-        content="$(cat -- "${HEAD_DIR}/${file}")" || die_op "cannot read ${HEAD_DIR}/${file}"
+        cat -- "${HEAD_DIR}/${file}" > "${content_file}" || die_op "cannot read ${HEAD_DIR}/${file}"
         ;;
       base)
-        content="$(base_content "${file}")"
+        base_content "${file}" > "${content_file}"
         ;;
       *)
         die_op "unknown side: ${side}"
         ;;
     esac
-    extract_pins "${file}" "${side}" <<< "${content}"
+    extract_pins "${file}" "${side}" < "${content_file}"
   done < "${file_list}"
 }
 
@@ -527,9 +536,13 @@ function main() {
     load_base_file_list
   fi
 
+  # Collected into files, not command substitutions, so a die_op prints its
+  # one ERROR line and no ERR-trap line from the subshell it would exit.
+  collect_tuples 'head' > "${tmp_dir}/head-${TUPLES_NAME}"
+  collect_tuples 'base' > "${tmp_dir}/base-${TUPLES_NAME}"
   local head_tuples base_tuples
-  head_tuples="$(collect_tuples 'head')"
-  base_tuples="$(collect_tuples 'base')"
+  head_tuples="$(< "${tmp_dir}/head-${TUPLES_NAME}")"
+  base_tuples="$(< "${tmp_dir}/base-${TUPLES_NAME}")"
   readonly head_tuples base_tuples
 
   local -A head_map=()
