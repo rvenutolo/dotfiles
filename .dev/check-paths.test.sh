@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # @description Test suite for .dev/check-paths.sh. Runs its `--git-repos-only`
-# check against scratch `.chezmoidata.yaml` fixtures, each in its own directory
-# (the checker reads the data file from the working directory).
+# check against scratch `.chezmoidata.yaml` fixtures, each in its own tree with
+# a copy of the checker at `.dev/check-paths.sh`.
 # Runs from the check-paths-test pre-commit hook and by hand.
 # @noargs
 # @stdout one `ok` / `FAIL` line per case, then a summary
@@ -23,6 +23,8 @@ readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
 readonly CHECKER="${SCRIPT_DIR}/check-paths.sh"
+# Where each fixture tree holds its copy of the checker.
+readonly CHECKER_REL='.dev/check-paths.sh'
 readonly EXIT_OK=0
 readonly EXIT_MISSING=1
 readonly UNMATCHED='git_repos entry has no matching paths'
@@ -59,9 +61,10 @@ function report() {
   fi
 }
 
-# @description Write a data file whose `paths` map holds `<repo>_dir` first,
-# then FILLER_KEYS more keys, and whose `git_repos` lists one repo.
-# @arg $1 dir fixture directory
+# @description Write a fixture tree: a copy of the checker, and a data file
+# whose `paths` map holds `<repo>_dir` first, then FILLER_KEYS more keys, and
+# whose `git_repos` lists one repo.
+# @arg $1 dir fixture tree root
 # @arg $2 repo the git_repos entry
 # @arg $3 key the first paths key
 function write_data() {
@@ -69,7 +72,8 @@ function write_data() {
   local -r repo="$2"
   local -r key="$3"
   local -i i
-  mkdir --parents -- "${dir}"
+  mkdir --parents -- "${dir}/${CHECKER_REL%/*}"
+  cp -- "${CHECKER}" "${dir}/${CHECKER_REL}"
   {
     printf 'git_repos:\n  - %s\npaths:\n  %s: projects/%s\n' "${repo}" "${key}" "${repo}"
     for ((i = 0; i < FILLER_KEYS; i++)); do
@@ -78,13 +82,13 @@ function write_data() {
   } > "${dir}/.chezmoidata.yaml"
 }
 
-# @description Run the checker in a fixture directory, capturing stderr and the
-# exit status into ERR and STATUS.
-# @arg $1 dir fixture directory
+# @description Run a fixture tree's copy of the checker from the tree root,
+# capturing stderr and the exit status into ERR and STATUS.
+# @arg $1 dir fixture tree root
 function run_checker() {
   local -r dir="$1"
   STATUS=0
-  (cd -- "${dir}" && "${CHECKER}" --git-repos-only) > /dev/null 2> "${TMP_ROOT}/stderr" || STATUS=$?
+  (cd -- "${dir}" && "${dir}/${CHECKER_REL}" --git-repos-only) > /dev/null 2> "${TMP_ROOT}/stderr" || STATUS=$?
   ERR="$(< "${TMP_ROOT}/stderr")"
 }
 
