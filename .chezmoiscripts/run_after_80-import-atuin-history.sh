@@ -70,7 +70,9 @@ function log_err() {
 # @description Import a bash history file into atuin unless already done.
 # @arg $1 histfile Bash history file to import.
 # @arg $2 marker File whose existence records a finished import.
-# @exitcode 0 when imported, already imported, or skipped; non-zero when the import fails.
+# @stderr An INFO line when skipped or imported, and one ERROR line when the
+# import fails.
+# @exitcode 0 when imported, already imported, or skipped; exits 1 when the import fails.
 function import_history() {
   local -r histfile="$1"
   local -r marker="$2"
@@ -86,8 +88,8 @@ function import_history() {
     return 0
   fi
   if ! HISTFILE="${histfile}" atuin import bash; then
-    log_warn "atuin history import: importing ${histfile} failed"
-    return 1
+    log_err "atuin history import: importing ${histfile} failed"
+    exit 1
   fi
   mkdir --parents -- "${marker%/*}"
   touch -- "${marker}"
@@ -218,7 +220,7 @@ function validate_args() {
 
 # @description Import bash history into atuin, or run the self-test.
 # @arg $1 mode Optional --self-test.
-# @exitcode 0 on success or skip, non-zero when the import or the self-test fails.
+# @exitcode 0 on success or skip, 1 when the import or the self-test fails.
 function main() {
   local -r mode="${1:-}"
   if [[ "${mode}" == "${SELF_TEST_FLAG}" ]]; then
