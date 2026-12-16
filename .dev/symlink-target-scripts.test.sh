@@ -197,6 +197,14 @@ function main() {
     "status=${status} err=${err}"
 
   new_home
+  target="$(link_target "${MICRO_LINK}")"
+  render "${MICRO_TEMPLATE}" "${case_home}/micro.sh"
+  run_script "${case_home}/micro.sh" "XDG_STATE_HOME=${case_home}/elsewhere"
+  report 'micro: creates the directory the link points at, whatever XDG_STATE_HOME says' \
+    "$([[ "${status}" -eq "${EXIT_OK}" && -d "${target}" && ! -e "${case_home}/elsewhere" ]] && printf '%s' 'true')" \
+    "status=${status} target=${target} err=${err}"
+
+  new_home
   target="$(link_target "${AWS_LINK}")"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh"
