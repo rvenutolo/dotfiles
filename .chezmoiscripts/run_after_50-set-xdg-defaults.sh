@@ -457,6 +457,17 @@ function scan_stale_handlers_in() {
   )
 }
 
+# @description Run a command with tmp_dir pointed elsewhere.
+# @arg $1 dir Directory to use as tmp_dir.
+# @arg $@ command Command and arguments to run.
+function with_tmp_dir() {
+  local -r dir="$1"
+  shift
+  # bash scopes dynamically, so the command sees this local, not the global.
+  local -r tmp_dir="${dir}"
+  "$@"
+}
+
 # @description Run this script against a stub home built by make_stub_home and
 # report a case that passes when the run exits 0 and set the stub browser.
 # @arg $1 desc Case description.
@@ -731,7 +742,41 @@ FIXTURE
     printf 'FAIL mimeapps.list read from XDG_CONFIG_HOME\n  got: %q\n' "${stale_output}"
     failures=$((failures + 1))
   fi
+
+  # A temp directory that cannot be written skips the step that needs it.
+  local -r missing_dir="${tmp_dir}/does-not-exist"
+  scan_rc=0
+  stale_output="$(with_tmp_dir "${missing_dir}" scan_stale_handlers_in "${xdg_dir}" 2>&1 > /dev/null)" \
+    || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"WARN  cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
+    printf 'ok   scan_stale_handlers warns when its temp file cannot be written\n'
+  else
+    printf 'FAIL scan_stale_handlers warns when its temp file cannot be written\n  exit: %s\n  got: %q\n' \
+      "${scan_rc}" "${stale_output}"
+    failures=$((failures + 1))
+  fi
+  scan_rc=0
+  stale_output="$(
+    # shellcheck disable=SC2329 # invoked by scan_stale_handlers, not by name
+    function sort() { return 1; }
+    scan_stale_handlers_in "${xdg_dir}" 2>&1 > /dev/null
+  )" || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"WARN  cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
+    printf 'ok   scan_stale_handlers warns when sort fails\n'
+  else
+    printf 'FAIL scan_stale_handlers warns when sort fails\n  exit: %s\n  got: %q\n' "${scan_rc}" "${stale_output}"
+    failures=$((failures + 1))
+  fi
   unset -f desktop_exists
+  local resolve_rc=0 resolve_output
+  resolve_output="$(with_tmp_dir "${missing_dir}" resolve_desktop 'kitty' 2>&1)" || resolve_rc=$?
+  if ((resolve_rc == 0)) && [[ "${resolve_output}" == *"WARN  cannot list .desktop candidates for 'kitty'"* ]]; then
+    printf 'ok   resolve_desktop warns when its temp file cannot be written\n'
+  else
+    printf 'FAIL resolve_desktop warns when its temp file cannot be written\n  exit: %s\n  got: %q\n' \
+      "${resolve_rc}" "${resolve_output}"
+    failures=$((failures + 1))
+  fi
 
   # set_browser_via_xdg_settings runs xdg-settings under timeout(1), which
   # cannot run a shell function, so each case puts a stub executable on PATH,
@@ -824,6 +869,25 @@ PROFILE
   printf '%s\n' 'false' >> "${e2e_dir}/failing/home/.config/profile.sh"
   expect_browser_applied 'failing command in profile.sh does not abort' "${e2e_dir}/failing" "${script}" \
     || failures=$((failures + 1))
+  make_stub_home "${e2e_dir}/no-tmp"
+  e2e_rc=0
+  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" > /dev/null 2> "${e2e_dir}/no-tmp/stderr" \
+    || e2e_rc=$?
+  if ((e2e_rc == 0)) && [[ ! -e "${e2e_dir}/no-tmp/calls" ]] \
+    && grep --quiet --fixed-strings 'WARN  cannot create a temp directory' -- "${e2e_dir}/no-tmp/stderr"; then
+    printf 'ok   unwritable TMPDIR warns and skips without failing\n'
+  else
+    printf 'FAIL unwritable TMPDIR warns and skips without failing\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
+  e2e_rc=0
+  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" --self-test > /dev/null 2>&1 || e2e_rc=$?
+  if ((e2e_rc == 1)); then
+    printf 'ok   self-test fails with an unwritable TMPDIR\n'
+  else
+    printf 'FAIL self-test fails with an unwritable TMPDIR\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
