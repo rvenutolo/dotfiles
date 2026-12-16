@@ -39,18 +39,53 @@ readonly SHEBANGS=('#!/usr/bin/env bash' '#!/bin/bash' '#!/usr/bin/env sh' '#!/b
 readonly DECRYPT_CALL='(\||\{\{-?|\()\s*decrypt\b'
 readonly SHFMT_ARGS=(--indent 2 --case-indent --binary-next-line --space-redirects)
 
-TMP_DIR=''
-FIRST_LINE=''
-declare -i FAILURES=0
-declare -i LINTED=0
+tmp_dir=''
+first_line=''
+declare -i failures=0
+declare -i linted=0
 
-function log() { printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2; }
-function log_warn() { log WARN "$*"; }
-function log_err() { log ERROR "$*"; }
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level
+# @arg $2 message
+# @stderr the line
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
 
+# @description Log at INFO level.
+# @arg $1 message
+# @stderr the line
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message
+# @stderr the line
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message
+# @stderr the line
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Remove the temp directory, if one was made.
+# @noargs
 function cleanup() {
-  if [[ -n "${TMP_DIR}" ]]; then
-    rm --recursive --force -- "${TMP_DIR}"
+  if [[ -n "${tmp_dir}" ]]; then
+    rm --recursive --force -- "${tmp_dir}"
   fi
 }
 
@@ -67,13 +102,13 @@ function is_shell_shebang() {
   return 1
 }
 
-# @description Read the first line of a file into FIRST_LINE, dropping NUL
+# @description Read the first line of a file into first_line, dropping NUL
 # bytes so a binary file reads without a warning. Exits 2 when the file cannot
 # be read.
 # @arg $1 file path to read
 function read_first_line() {
   local -r file="$1"
-  FIRST_LINE="$(head --lines=1 -- "${file}" | tr --delete '\000')" || {
+  first_line="$(head --lines=1 -- "${file}" | tr --delete '\000')" || {
     log_err "cannot read ${file}"
     exit "${EXIT_CANNOT_RUN}"
   }
@@ -95,10 +130,10 @@ function lint_content() {
     shellcheck - < "${content}" || failed=1
     shfmt "${SHFMT_ARGS[@]}" --filename "${name}" --diff < "${content}" || failed=1
   fi
-  LINTED+=1
+  linted+=1
   if ((failed != 0)); then
     log_err "lint failed: ${name}"
-    FAILURES+=1
+    failures+=1
   fi
 }
 
@@ -106,8 +141,8 @@ function lint_content() {
 # @arg $1 file path to consider
 function consider() {
   local -r file="$1"
-  local -r rendered="${TMP_DIR}/rendered"
-  local -r render_err="${TMP_DIR}/render-err"
+  local -r rendered="${tmp_dir}/rendered"
+  local -r render_err="${tmp_dir}/render-err"
   local -i status=0
   if [[ "${file##*/}" == symlink_* ]]; then
     return
@@ -137,13 +172,13 @@ function consider() {
         exit "${EXIT_CANNOT_RUN}"
       }
       read_first_line "${rendered}"
-      if is_shell_shebang "${FIRST_LINE}"; then
+      if is_shell_shebang "${first_line}"; then
         lint_content "${file}" "${rendered}"
       fi
       ;;
     *)
       read_first_line "${file}"
-      if is_shell_shebang "${FIRST_LINE}"; then
+      if is_shell_shebang "${first_line}"; then
         lint_content "${file}" "${file}"
       fi
       ;;
@@ -157,25 +192,25 @@ function main() {
   local -a files
   local file
   trap cleanup EXIT
-  TMP_DIR="$(mktemp --directory)"
+  tmp_dir="$(mktemp --directory)"
   if (($# > 0)); then
     files=("$@")
   else
     cd -- "${REPO_ROOT}"
-    git ls-files -z > "${TMP_DIR}/files" || {
+    git ls-files -z > "${tmp_dir}/files" || {
       log_err 'git ls-files failed'
       exit "${EXIT_CANNOT_RUN}"
     }
-    mapfile -d '' -t files < "${TMP_DIR}/files"
+    mapfile -d '' -t files < "${tmp_dir}/files"
   fi
   for file in "${files[@]}"; do
     consider "${file}"
   done
-  if (($# == 0 && LINTED == 0)); then
+  if (($# == 0 && linted == 0)); then
     log_err 'no tracked shell file found'
     exit "${EXIT_CANNOT_RUN}"
   fi
-  if ((FAILURES != 0)); then
+  if ((failures != 0)); then
     exit "${EXIT_LINT_FAILED}"
   fi
 }
