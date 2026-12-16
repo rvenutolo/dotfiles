@@ -308,7 +308,7 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   system `shellcheck` for actionlint (below).
 - `.chezmoiignore` — paths in source state that should NOT be applied (`README.md`, `TODO`, `age.key.ENCRYPTED`), and `.config/claude`, which a second chezmoi instance owns (see "Claude Config")
 - `.chezmoiremove` — a templated list of target paths chezmoi deletes on apply, without a prompt. It must never list anything under `.config/claude` (see "Claude Config")
-- `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt` / `dnf` / `pacman`
+- `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt-get` / `dnf` / `pacman`, upgrading the system unattended first
 - `exact_dot_etc/` — config files applied to `~/.etc/` that may be wired into `/etc`. Chezmoi does NOT do the /etc wiring: files are selectively symlinked or copied into `/etc` by set-up scripts in the personal scripts repo (`${PERSONAL_PROJECTS_DIR}/scripts`, e.g. `scripts/set_up/pacman/copy-pacman-conf-file`). `find-etc-symlinks` reports which files are currently linked where
 
   `docker-daemon.json` and `systemd-resolved-docker-stub.conf` are a pair. On work

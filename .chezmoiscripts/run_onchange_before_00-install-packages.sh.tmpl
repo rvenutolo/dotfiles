@@ -22,22 +22,22 @@ function log() {
 
 {{ if $isDebian -}}
 function main() {
-  log 'Updating packages with apt'
-  sudo apt update
-  sudo apt upgrade --yes
-  sudo apt install --yes age curl git jq openssh-client
+  log 'Updating packages with apt-get'
+  sudo apt-get update
+  sudo apt-get upgrade --yes
+  sudo apt-get install --yes age curl git jq openssh-client
 }
 {{ else if $isFedora -}}
 function main() {
   log 'Updating packages with dnf'
-  sudo dnf upgrade
+  sudo dnf upgrade --assumeyes
   sudo dnf install --assumeyes age curl git jq openssh
 }
 {{ else if $isArch -}}
 function main() {
   log 'Updating packages with pacman'
-  sudo pacman --sync --refresh --sysupgrade
-  sudo pacman --sync --refresh --needed --noconfirm age curl git jq openssh
+  sudo pacman --sync --refresh --sysupgrade --noconfirm
+  sudo pacman --sync --needed --noconfirm age curl git jq openssh
 }
 {{ else -}}
 function die() {
