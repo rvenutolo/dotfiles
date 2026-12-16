@@ -283,10 +283,11 @@ function set_browser_via_xdg_settings() {
 # exist on this host. Report-only by design: the script runs on every apply,
 # so pruning would fight any handler set in a GUI between applies, and cannot
 # tell rot from an app mid-reinstall. Never modifies the file.
-# @arg $1 file Optional path; defaults to ${HOME}/.config/mimeapps.list.
+# @arg $1 file Optional path; defaults to
+# ${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list, where xdg-mime writes it.
 # @exitcode 0 always.
 function scan_stale_handlers() {
-  local -r file="${1:-${HOME}/.config/mimeapps.list}"
+  local -r file="${1:-${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list}"
   if [[ ! -r "${file}" ]]; then
     return 0
   fi
