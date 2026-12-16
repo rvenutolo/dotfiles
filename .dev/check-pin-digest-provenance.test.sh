@@ -764,7 +764,9 @@ function main() {
   case_git_ref_other_directory
 
   printf '\n%d passed, %d failed\n' "${PASSED}" "${FAILED}"
-  ((FAILED == 0))
+  if ((FAILED > 0)); then
+    exit 1
+  fi
 }
 
 main "$@"
