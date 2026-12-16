@@ -22,8 +22,11 @@ trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_DIR="$(cd -- "${BASH_SOURCE[0]%/*}" && pwd)"
 readonly SCRIPT_DIR
-# Absolute, because the git-ref cases below cd into a scratch repo to run it.
 readonly CHECKER="${SCRIPT_DIR}/check-pin-digest-provenance.sh"
+# Where the git-ref cases install a copy of the checker inside their scratch
+# repo: the checker finds the repo it checks from its own path, so a copy run
+# from the real repo would scan the real repo instead of the scratch one.
+readonly CHECKER_REL='.dev/check-pin-digest-provenance.sh'
 # Deliberately hex-with-letters, not all digits: an all-digit fixture makes the
 # uppercase/lowercase case below a no-op that silently tests nothing.
 readonly SHA_A='a1b1c1d1e1f11111111111111111111111111111'
@@ -511,6 +514,8 @@ function new_git_repo() {
   git -C "${repo}" \
     -c user.name='T' -c user.email='t@example.invalid' -c commit.gpgsign=false \
     commit --quiet --message='base'
+  mkdir --parents -- "${repo}/${CHECKER_REL%/*}"
+  cp -- "${CHECKER}" "${repo}/${CHECKER_REL}"
   printf '%s\n' "${repo}"
 }
 
@@ -522,14 +527,16 @@ function new_git_repo() {
 # @arg $2 expected exit code
 # @arg $3 substring the combined output must contain (empty to skip)
 # @arg $4 repo path, with HEAD as base and the worktree as head
+# @arg $5 directory to run the checker from (optional, default the repo path)
 function assert_git_case() {
   local -r name="$1"
   local -r want_code="$2"
   local -r want_text="$3"
   local -r repo="$4"
+  local -r run_dir="${5:-${repo}}"
   local output
   local -i code=0
-  output="$(cd -- "${repo}" && BASE_REF='HEAD' bash "${CHECKER}" 2>&1)" || code=$?
+  output="$(cd -- "${run_dir}" && BASE_REF='HEAD' bash "${repo}/${CHECKER_REL}" 2>&1)" || code=$?
   if ((code != want_code)); then
     printf 'FAIL %s: exit %d, want %d\n%s\n' "${name}" "${code}" "${want_code}" "${output}" >&2
     FAILED=$((FAILED + 1))
@@ -574,7 +581,8 @@ function case_git_ref_missing_dies() {
     "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
   local output
   local -i code=0
-  output="$(cd -- "${repo}" && BASE_REF='refs/remotes/origin/nope' bash "${CHECKER}" 2>&1)" || code=$?
+  output="$(cd -- "${repo}" && BASE_REF='refs/remotes/origin/nope' bash "${repo}/${CHECKER_REL}" 2>&1)" \
+    || code=$?
   if ((code == 2)) && [[ "${output}" == *'cannot resolve'* ]]; then
     printf 'ok git-ref base: unresolvable ref dies loud\n'
     PASSED=$((PASSED + 1))
