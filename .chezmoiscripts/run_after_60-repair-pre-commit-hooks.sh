@@ -147,7 +147,7 @@ function self_test() {
   check 'inert INSTALL_PYTHON line kept' \
     "$(grep --quiet '^INSTALL_PYTHON=/nix/store/' "${dir}/pre-commit" && echo true)"
   check 'no other store path left' \
-    "$(grep --invert-match '^INSTALL_PYTHON=' "${dir}/pre-commit" | grep --quiet '/nix/store/' || echo true)"
+    "$(grep --invert-match '^INSTALL_PYTHON=' "${dir}/pre-commit" | grep '/nix/store/' > /dev/null || echo true)"
   check 'mode kept' "$([[ "$(stat --format='%a' "${dir}/pre-commit")" == '755' ]] && echo true)"
   check 'foreign hook untouched' "$(cmp --quiet "${bak}/pre-push" "${dir}/pre-push" && echo true)"
   check 'sample untouched' "$(cmp --quiet "${bak}/pre-rebase.sample" "${dir}/pre-rebase.sample" && echo true)"

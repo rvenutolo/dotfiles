@@ -63,7 +63,7 @@ function check_git_repos_have_paths() {
   mapfile -t repo_names < <(yq '.git_repos[]' "${DATA_FILE}")
   mapfile -t path_keys < <(yq '.paths | keys | .[]' "${DATA_FILE}")
   for repo in "${repo_names[@]}"; do
-    if ! printf '%s\n' "${path_keys[@]}" | grep --quiet --line-regexp --fixed-strings "${repo}_dir"; then
+    if ! printf '%s\n' "${path_keys[@]}" | grep --line-regexp --fixed-strings "${repo}_dir" > /dev/null; then
       printf 'git_repos entry has no matching paths.%s_dir: %s\n' "${repo}" "${repo}" >&2
       missing=1
     fi
