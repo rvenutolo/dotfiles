@@ -247,3 +247,9 @@ repos:
         language: system
         files: ^(\.dev/chezmoi-claude\.test\.sh|dot_local/bin/executable_chezmoi-claude)$
         pass_filenames: false
+      - id: get-keys-test
+        name: get-keys test suite
+        entry: .dev/get-keys.test.sh
+        language: system
+        files: ^(\.dev/get-keys\.test\.sh|\.chezmoiscripts/run_once_before_01-get-keys\.sh\.tmpl|\.chezmoidata\.yaml)$
+        pass_filenames: false

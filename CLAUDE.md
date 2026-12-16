@@ -580,8 +580,11 @@ than by the repo they come from:
   `chezmoi execute-template` first, because it is a template), and
   `.chezmoiscripts/run_after_80-import-atuin-history.sh`.
   `chezmoi-claude-test` runs `.dev/chezmoi-claude.test.sh`, the suite for the
-  `chezmoi-claude` wrapper, and `encrypted-templates-env-test` runs
-  `.dev/check-encrypted-templates-env.test.sh`. These are the repo's own tests, not third-party
+  `chezmoi-claude` wrapper, `encrypted-templates-env-test` runs
+  `.dev/check-encrypted-templates-env.test.sh`, and `get-keys-test` runs
+  `.dev/get-keys.test.sh`, which renders the get-keys bootstrap script and runs
+  it with stub `curl` and `age` under a scratch `HOME` (`script` supplies the
+  terminal the passphrase prompt needs). These are the repo's own tests, not third-party
   linters; a change to any of these scripts that breaks its suite fails the
   commit.
 
