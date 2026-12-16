@@ -157,9 +157,27 @@ function prune_wrappers() {
   done
 }
 
+# @description Remove a target's wrapper and stamp, if present, so a capped copy
+#   of a binary the profile no longer provides stops shadowing it on PATH.
+# @arg $1 wrapper path of the capped copy
+# @arg $2 stamp path of the copy's stamp
+# @stderr one INFO line per removed file
+function remove_wrapper() {
+  local -r wrapper="$1"
+  local -r stamp="$2"
+  local path
+  for path in "${wrapper}" "${stamp}"; do
+    if [[ -e "${path}" || -L "${path}" ]]; then
+      log_info "removing ${path}"
+      rm --force -- "${path}"
+    fi
+  done
+}
+
 # @description Copy one target's resolved store binary into the wrapper dir and
 #   setcap the copy. Skips missing tools, non-ELF targets (caps are ignored on
 #   scripts), and already-current wrappers (idempotent across path-unit fires).
+#   A target that is no longer a regular ELF file also loses its old wrapper.
 # @arg $1 wrapper_dir directory holding the capped copies and their stamps
 # @arg $2 profile_bin the nix profile's bin directory
 # @arg $3 setcap path of the setcap binary
@@ -185,6 +203,7 @@ function apply_caps() {
   readonly target
   if [[ ! -f "${target}" ]]; then
     log_warn "skip ${name} (target ${target} missing)"
+    remove_wrapper "${wrapper}" "${stamp}"
     return 0
   fi
 
@@ -195,6 +214,7 @@ function apply_caps() {
   readonly magic
   if [[ "${magic}" != "${ELF_MAGIC}" ]]; then
     log_warn "skip ${name} (${target} is not an ELF binary; caps would be ignored)"
+    remove_wrapper "${wrapper}" "${stamp}"
     return 0
   fi
 
