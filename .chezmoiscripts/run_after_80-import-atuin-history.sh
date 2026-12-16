@@ -29,8 +29,8 @@ readonly EXIT_USAGE=2
 # Level field of an ERROR log line, as the self-test matches it.
 readonly ERROR_FIELD='ERROR '
 
-# Self-test scratch directory, removed by the EXIT trap self_test arms.
-tmp_root=''
+# Set once the self-test makes its scratch directory; the EXIT trap removes it.
+self_test_root=''
 
 # @description Write one timestamped, levelled line to stderr.
 # @arg $1 level Severity label (INFO, WARN, ERROR).
@@ -67,6 +67,14 @@ function log_warn() {
 function log_err() {
   local -r message="$1"
   log 'ERROR' "${message}"
+}
+
+# @description Remove the self-test's scratch directory, if one is left.
+# @noargs
+function cleanup() {
+  if [[ -n "${self_test_root}" ]]; then
+    rm --recursive --force -- "${self_test_root}"
+  fi
 }
 
 # @description Import a bash history file into atuin unless already done.
@@ -120,13 +128,12 @@ function check() {
 # The real atuin is never run: PATH holds only the stub and the tools
 # import_history needs.
 # @noargs
-# @set tmp_root Scratch directory, removed on exit.
+# @set self_test_root Scratch directory, removed on exit.
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
   local failures=0
-  trap '[[ -z "${tmp_root}" ]] || rm --recursive --force -- "${tmp_root}"' EXIT
-  tmp_root="$(mktemp --directory)"
-  local -r root="${tmp_root}"
+  self_test_root="$(mktemp --directory)"
+  local -r root="${self_test_root}"
   local -r tools="${root}/bin-tools"
   local -r stub="${root}/bin-atuin"
   local -r calls="${root}/calls"
@@ -236,6 +243,7 @@ function validate_args() {
 # @exitcode 0 on success or skip, 1 when the import or the self-test fails.
 function main() {
   local -r mode="${1:-}"
+  trap cleanup EXIT
   if [[ "${mode}" == "${SELF_TEST_FLAG}" ]]; then
     self_test
   fi

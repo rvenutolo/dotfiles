@@ -35,6 +35,7 @@ readonly EXEC_REGEX='^exec /nix/store/[^/]+/bin/pre-commit( .*)$'
 # assignment, so a store path in it is inert.
 readonly INERT_PREFIX='INSTALL_PYTHON='
 readonly EXIT_USAGE=2
+readonly SELF_TEST_FLAG='--self-test'
 # A git hook exports variables such as GIT_DIR that redirect git to another
 # repository; inherited here, they would aim the hooks lookup at the wrong
 # repo, so they are unset.
@@ -491,10 +492,10 @@ function validate_args() {
   if (($# == 0)); then
     return 0
   fi
-  if (($# == 1)) && [[ "$1" == '--self-test' ]]; then
+  if (($# == 1)) && [[ "$1" == "${SELF_TEST_FLAG}" ]]; then
     return 0
   fi
-  log_err 'usage: run_after_60-repair-pre-commit-hooks.sh [--self-test]'
+  log_err "usage: run_after_60-repair-pre-commit-hooks.sh [${SELF_TEST_FLAG}]"
   exit "${EXIT_USAGE}"
 }
 
@@ -503,7 +504,7 @@ function validate_args() {
 # @exitcode 0 on success or any skip, 1 when the self-test fails.
 function main() {
   trap cleanup EXIT
-  if [[ "${1:-}" == '--self-test' ]]; then
+  if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
     self_test
   fi
   local -r source_dir="${CHEZMOI_SOURCE_DIR:-}"

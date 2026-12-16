@@ -29,6 +29,7 @@ trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}"
 
 readonly PROFILE_SH="${HOME}/.config/profile.sh"
 readonly EXIT_USAGE=2
+readonly SELF_TEST_FLAG='--self-test'
 readonly DIGITS='0123456789'
 readonly LOWER='abcdefghijklmnopqrstuvwxyz'
 readonly UPPER='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -358,7 +359,7 @@ function scan_stale_handlers() {
   local -r ids="${tmp_dir}/handler-ids"
   local id
   local -i grep_status=0
-  local stale=0
+  local -i stale=0
   if ! : > "${ids}"; then
     log_warn "cannot scan ${file} for stale handlers: cannot write ${ids}"
     return 0
@@ -881,7 +882,7 @@ PROFILE
     failures=$((failures + 1))
   fi
   e2e_rc=0
-  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" --self-test > /dev/null 2>&1 || e2e_rc=$?
+  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" "${SELF_TEST_FLAG}" > /dev/null 2>&1 || e2e_rc=$?
   if ((e2e_rc == 1)); then
     printf 'ok   self-test fails with an unwritable TMPDIR\n'
   else
@@ -906,10 +907,10 @@ function validate_args() {
   if (($# == 0)); then
     return 0
   fi
-  if (($# == 1)) && [[ "$1" == '--self-test' ]]; then
+  if (($# == 1)) && [[ "$1" == "${SELF_TEST_FLAG}" ]]; then
     return 0
   fi
-  log_err 'usage: run_after_50-set-xdg-defaults.sh [--self-test]'
+  log_err "usage: run_after_50-set-xdg-defaults.sh [${SELF_TEST_FLAG}]"
   exit "${EXIT_USAGE}"
 }
 
@@ -919,14 +920,14 @@ function validate_args() {
 function main() {
   trap cleanup EXIT
   if ! tmp_dir="$(mktemp --directory)"; then
-    if [[ "${1:-}" == '--self-test' ]]; then
+    if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
       log_err 'cannot create a temp directory for the self-test'
       exit 1
     fi
     log_warn 'cannot create a temp directory; skipping XDG defaults setup'
     exit 0
   fi
-  if [[ "${1:-}" == '--self-test' ]]; then
+  if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
     self_test
   fi
   if [[ ! -r "${PROFILE_SH}" ]]; then
