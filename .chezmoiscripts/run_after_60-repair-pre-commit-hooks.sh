@@ -245,6 +245,8 @@ function self_test() {
   check 'unknown store reference warned' \
     "$([[ "${result}" == *'post-merge: cannot rewrite store path'* ]] && echo true)"
   check 'rewrite logged' "$([[ "${result}" == *"rewrote ${dir}/pre-commit"* ]] && echo true)"
+  local -a leftover=("${dir}"/tmp.*)
+  check 'rewrite leaves no temp file beside the hook' "$([[ ! -e "${leftover[0]}" ]] && printf '%s' 'true')"
 
   cp "${dir}/pre-commit" "${bak}/pre-commit"
   result="$(repair_hooks_dir "${dir}" 2>&1)"
@@ -291,6 +293,68 @@ function self_test() {
     ok='true'
   fi
   check 'GIT_DIR in the environment is ignored' "${ok}"
+
+  # A hook that cannot be rewritten sorts before pre-commit, so the repair must
+  # carry on past it.
+  local hooks
+  make_fixture_repo "${e2e}/unreadable"
+  hooks="${e2e}/unreadable/.git/hooks"
+  fixture_hook 'sh' > "${hooks}/commit-msg"
+  chmod 0000 -- "${hooks}/commit-msg"
+  rc=0
+  run_script "${e2e}/unreadable" "${script}" > /dev/null 2> "${e2e}/unreadable.stderr" || rc=$?
+  ok='false'
+  if ((rc == 0)) && grep --quiet --fixed-strings "WARN  ${hooks}/commit-msg" -- "${e2e}/unreadable.stderr" \
+    && [[ "$(head --lines=1 "${hooks}/pre-commit")" == '#!/usr/bin/env bash' ]]; then
+    ok='true'
+  fi
+  check 'unreadable hook warns and continues' "${ok}"
+
+  make_fixture_repo "${e2e}/read-only"
+  hooks="${e2e}/read-only/.git/hooks"
+  fixture_hook 'sh' > "${hooks}/commit-msg"
+  chmod 0555 -- "${hooks}/commit-msg"
+  cp -- "${hooks}/commit-msg" "${bak}/read-only-commit-msg"
+  rc=0
+  run_script "${e2e}/read-only" "${script}" > /dev/null 2> "${e2e}/read-only.stderr" || rc=$?
+  ok='false'
+  if ((rc == 0)) && grep --quiet --fixed-strings "WARN  ${hooks}/commit-msg" -- "${e2e}/read-only.stderr" \
+    && cmp --quiet -- "${bak}/read-only-commit-msg" "${hooks}/commit-msg" \
+    && [[ "$(head --lines=1 "${hooks}/pre-commit")" == '#!/usr/bin/env bash' ]]; then
+    ok='true'
+  fi
+  check 'read-only hook warns and continues' "${ok}"
+
+  # No temp file can be made beside the hook.
+  make_fixture_repo "${e2e}/read-only-dir"
+  hooks="${e2e}/read-only-dir/.git/hooks"
+  cp -- "${hooks}/pre-commit" "${bak}/read-only-dir-pre-commit"
+  chmod 0555 -- "${hooks}"
+  rc=0
+  run_script "${e2e}/read-only-dir" "${script}" > /dev/null 2> "${e2e}/read-only-dir.stderr" || rc=$?
+  chmod 0755 -- "${hooks}"
+  ok='false'
+  if ((rc == 0)) && grep --quiet --fixed-strings "WARN  ${hooks}/pre-commit" -- "${e2e}/read-only-dir.stderr" \
+    && cmp --quiet -- "${bak}/read-only-dir-pre-commit" "${hooks}/pre-commit"; then
+    ok='true'
+  fi
+  check 'read-only hooks dir warns and continues' "${ok}"
+
+  # Renaming a rewrite over a symlinked hook would replace the link.
+  make_fixture_repo "${e2e}/symlink"
+  hooks="${e2e}/symlink/.git/hooks"
+  fixture_hook 'sh' > "${e2e}/symlink/linked-hook"
+  cp -- "${e2e}/symlink/linked-hook" "${bak}/symlink-linked-hook"
+  ln --symbolic -- '../../linked-hook' "${hooks}/commit-msg"
+  rc=0
+  run_script "${e2e}/symlink" "${script}" > /dev/null 2> "${e2e}/symlink.stderr" || rc=$?
+  ok='false'
+  if ((rc == 0)) && grep --quiet --fixed-strings "WARN  ${hooks}/commit-msg" -- "${e2e}/symlink.stderr" \
+    && [[ -L "${hooks}/commit-msg" ]] && cmp --quiet -- "${bak}/symlink-linked-hook" "${e2e}/symlink/linked-hook" \
+    && [[ "$(head --lines=1 "${hooks}/pre-commit")" == '#!/usr/bin/env bash' ]]; then
+    ok='true'
+  fi
+  check 'symlinked hook warns and is left unchanged' "${ok}"
 
   rm --recursive --force -- "${root:?}"
   if ((failures > 0)); then
