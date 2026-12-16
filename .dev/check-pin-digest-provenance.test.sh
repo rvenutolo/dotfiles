@@ -691,6 +691,20 @@ function case_tool_versioning_accepted() {
   assert_case 'tool pin with versioning= passes' "${EXIT_OK}" "${ONE_PIN}" "${pair_base}" "${pair_head}"
 }
 
+# @description Commit everything in a scratch git repo's worktree.
+# @arg $1 repo path
+# @arg $2 commit message
+function commit_all() {
+  local -r repo="$1"
+  local -r message="$2"
+  git -C "${repo}" add --all
+  # Identity and signing forced off so the suite does not depend on (or trip
+  # over) the developer's global git config.
+  git -C "${repo}" \
+    -c user.name='T' -c user.email='t@example.invalid' -c commit.gpgsign=false \
+    commit --quiet --message="${message}"
+}
+
 # @description Build a scratch git repo whose HEAD commit holds the given
 # workflow pin and pre-commit pin, and print its path. The worktree is left
 # matching HEAD; a caller mutates it to form the head side.
@@ -707,12 +721,7 @@ function new_git_repo() {
   git -C "${repo}" init --quiet --initial-branch=main
   write_workflow "${repo}" "${WORKFLOW}" "${uses}"
   write_pre_commit "${repo}" "${entry}"
-  git -C "${repo}" add --all
-  # Identity and signing forced off so the suite does not depend on (or trip
-  # over) the developer's global git config.
-  git -C "${repo}" \
-    -c user.name='T' -c user.email='t@example.invalid' -c commit.gpgsign=false \
-    commit --quiet --message='base'
+  commit_all "${repo}" 'base'
   mkdir --parents -- "${repo}/${CHECKER_REL%/*}"
   cp -- "${CHECKER}" "${repo}/${CHECKER_REL}"
   printf '%s\n' "${repo}"
@@ -780,6 +789,85 @@ function case_git_ref_missing_dies() {
   readonly repo
   assert_git_case 'git-ref base: unresolvable ref dies loud' "${EXIT_CANNOT_RUN}" 'cannot resolve' \
     "${repo}" 'refs/remotes/origin/nope'
+}
+
+# @description Write a .pre-commit-config.yaml whose last line is the `rev:`
+# pin, with its hooks above it, so a reader that drops an unterminated last
+# line loses the pin.
+# @arg $1 tree root
+# @arg $2 rev SHA
+# @arg $3 text after the `rev:` line: a newline, or empty for none
+function write_pre_commit_rev_last() {
+  local -r root="$1"
+  local -r sha="$2"
+  local -r end="$3"
+  printf 'repos:\n  - repo: https://github.com/x/y\n    hooks:\n      - id: h\n    rev: %s  # frozen: v1.0.0%s' \
+    "${sha}" "${end}" > "${root}/${PRE_COMMIT_FILE}"
+}
+
+# @description A repoint on the last line of the pre-commit file must fail:
+# the base side's content comes back without its trailing newline, so a reader
+# that drops an unterminated last line loses the base pin and the repoint goes
+# one-sided.
+# @noargs
+function case_last_line_rev_repoint() {
+  new_pair 'last-line-rev'
+  write_pre_commit_rev_last "${pair_base}" "${SHA_A}" $'\n'
+  write_pre_commit_rev_last "${pair_head}" "${SHA_B}" $'\n'
+  assert_case 'last-line rev repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${pair_base}" "${pair_head}"
+}
+
+# @description The same last-line repoint through the git-ref path, where the
+# base content comes from `git show`.
+# @noargs
+function case_git_ref_last_line_rev_repoint() {
+  local repo
+  repo="$(new_git_repo 'git-last-line-rev' "actions/checkout@${SHA_A} # v7.0.1" \
+    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  readonly repo
+  write_pre_commit_rev_last "${repo}" "${SHA_A}" $'\n'
+  commit_all "${repo}" 'rev last'
+  write_pre_commit_rev_last "${repo}" "${SHA_B}" $'\n'
+  assert_git_case 'git-ref base: last-line rev repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${repo}" "${HEAD_REF}"
+}
+
+# @description A head pre-commit file with no trailing newline keeps its last
+# `rev:` pin: dropped, the repoint would go one-sided.
+# @noargs
+function case_head_unterminated_rev_repoint() {
+  new_pair 'head-unterminated-rev'
+  write_pre_commit "${pair_base}" "https://github.com/x/y|${SHA_A}  # frozen: v1.0.0"
+  write_pre_commit_rev_last "${pair_head}" "${SHA_B}" ''
+  assert_case 'unterminated head rev repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${pair_base}" "${pair_head}"
+}
+
+# @description A head workflow with no trailing newline keeps its last `uses:`
+# pin.
+# @noargs
+function case_head_unterminated_uses_repoint() {
+  new_pair 'head-unterminated-uses'
+  write_workflow "${pair_base}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
+  mkdir --parents -- "${pair_head}/${WORKFLOW_DIR}"
+  printf 'jobs:\n  j:\n    steps:\n      - uses: actions/checkout@%s # v7.0.1' "${SHA_B}" \
+    > "${pair_head}/${WORKFLOW_PATH}"
+  assert_case 'unterminated head uses repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: actions/checkout (v7.0.1)" "${pair_base}" "${pair_head}"
+}
+
+# @description A head workflow with no trailing newline keeps a tool pin whose
+# sha256 line is its last line.
+# @noargs
+function case_head_unterminated_tool_repoint() {
+  new_pair 'head-unterminated-tool'
+  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
+  mkdir --parents -- "${pair_head}/${WORKFLOW_DIR}"
+  printf 'env:\n%s\n  SHFMT_VERSION: %s\n  SHFMT_SHA256: %s' "${SHFMT_COMMENT}" "${TOOL_VERSION}" "${SHA256_B}" \
+    > "${pair_head}/${WORKFLOW_PATH}"
+  assert_case 'unterminated head tool pin repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: github-release-attachments:mvdan/sh (${TOOL_VERSION})" "${pair_base}" "${pair_head}"
 }
 
 # @description Make a fixture file unreadable, failing the case outright when
@@ -919,6 +1007,11 @@ function main() {
   case_zero_head_files
   case_zero_base_files
   case_git_ref_other_directory
+  case_last_line_rev_repoint
+  case_git_ref_last_line_rev_repoint
+  case_head_unterminated_rev_repoint
+  case_head_unterminated_uses_repoint
+  case_head_unterminated_tool_repoint
 
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed > 0)); then
