@@ -42,7 +42,9 @@
 # A pin shape this script cannot parse is a pin silently outside its coverage,
 # so unrecognized shapes exit 2 rather than passing as a no-op comparison.
 #
-# Must be run from the repo root. Self-tested by
+# It checks the repo it lives in, found from its own path, so it runs the same
+# from any working directory. A side with no scanned file at all exits 2: a
+# check with no input has compared nothing. Self-tested by
 # .dev/check-pin-digest-provenance.test.sh, which drives it through the
 # BASE_DIR_OVERRIDE / HEAD_DIR_OVERRIDE hooks below.
 # @noargs
@@ -52,24 +54,30 @@
 # @exitcode 1 one or more pins were repointed
 # @exitcode 2 operational error, or a pin shape outside this gate's coverage
 
-set -Eeuo pipefail
-IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
-
-# Associative arrays (4.0), mapfile (4.0), and the `local -n` nameref used by
-# index_tuples (4.3) all postdate the bash 3.2 that ships as /bin/bash on
-# macOS. Fail with a readable message rather than a parse error.
-if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3))); then
-  printf 'pin-digest-provenance: bash 4.3+ required (found %s)\n' "${BASH_VERSION}" >&2
+# inherit_errexit needs bash 4.4. Checked before the pragma so an older bash
+# fails with a readable message rather than at the shopt.
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf 'pin-digest-provenance: bash 4.4+ required (found %s)\n' "${BASH_VERSION}" >&2
   exit 2
 fi
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 
 # Git ref holding the content to diff against. Overridable so CI can point at
 # the PR's own base branch rather than assuming main.
 readonly BASE_REF="${BASE_REF:-origin/main}"
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
+readonly REPO_ROOT
 # Test-only: read the base/head side from a directory instead of a git ref.
 readonly BASE_DIR="${BASE_DIR_OVERRIDE:-}"
-readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-.}"
+readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-${REPO_ROOT}}"
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
 
 # @description Print an operational error and exit 2. Deliberately distinct
@@ -141,7 +149,7 @@ function load_base_file_list() {
   # Captured before mapfile rather than piped into it: mapfile reading from a
   # process substitution returns 0 even when the producer died, so a failed
   # git ls-tree would arrive here as an empty (and therefore "clean") base.
-  tree_output="$(git ls-tree -r --name-only "${BASE_REF}")" \
+  tree_output="$(git -C "${REPO_ROOT}" ls-tree -r --name-only "${BASE_REF}")" \
     || die_op "git ls-tree failed for ${BASE_REF}"
   mapfile -t tree_paths <<< "${tree_output}"
   for path in "${tree_paths[@]}"; do
@@ -189,7 +197,7 @@ function base_content() {
   fi
   load_base_file_list
   [[ -n "${BASE_FILE_SET[${file}]+set}" ]] || return 0
-  if ! content="$(git show "${BASE_REF}:${file}" 2>&1)"; then
+  if ! content="$(git -C "${REPO_ROOT}" show "${BASE_REF}:${file}" 2>&1)"; then
     die_op "git show failed for ${BASE_REF}:${file}: ${content}"
   fi
   printf '%s' "${content}"
@@ -363,6 +371,7 @@ function collect_tuples() {
   else
     file_list="$(base_files)"
   fi
+  [[ -n "${file_list}" ]] || die_op "no scanned files on the ${side} side"
   while IFS= read -r file; do
     [[ -n "${file}" ]] || continue
     # Captured on its own line rather than nested inside the extract_pins
@@ -370,7 +379,7 @@ function collect_tuples() {
     # only that subshell, and extract_pins would then read empty stdin and
     # return 0 — turning a loud coverage gap into a silent pass.
     if [[ "${side}" == 'head' ]]; then
-      content="$(cat -- "${HEAD_DIR}/${file}")"
+      content="$(cat -- "${HEAD_DIR}/${file}")" || die_op "cannot read ${HEAD_DIR}/${file}"
     else
       content="$(base_content "${file}")"
     fi
@@ -418,7 +427,7 @@ function join_shas() {
 
 function main() {
   if [[ -z "${BASE_DIR}" ]]; then
-    git rev-parse --verify --quiet "${BASE_REF}^{commit}" > /dev/null \
+    git -C "${REPO_ROOT}" rev-parse --verify --quiet "${BASE_REF}^{commit}" > /dev/null \
       || die_op "cannot resolve ${BASE_REF} (is it fetched?)"
     # Resolved up front, in the main shell, so a broken checkout surfaces once
     # as its own operational error rather than as a per-file symptom partway
