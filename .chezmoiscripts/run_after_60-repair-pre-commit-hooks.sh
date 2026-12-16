@@ -112,6 +112,29 @@ function store_path_left() {
   grep --invert-match "^${INERT_PREFIX}" "${hook}" | grep '/nix/store/' > /dev/null
 }
 
+# @description Make a git repo holding one pre-commit hook in the form a
+# Nix-packaged pre-commit writes it.
+# @arg $1 repo Path of the repo to create.
+function make_fixture_repo() {
+  local -r repo="$1"
+  git init --quiet -- "${repo}"
+  fixture_hook 'bash' > "${repo}/.git/hooks/pre-commit"
+  chmod 0755 -- "${repo}/.git/hooks/pre-commit"
+}
+
+# @description Run this script in a child process, so set -e applies to it as
+# on a live apply, with CHEZMOI_SOURCE_DIR pointed at a fixture repo.
+# @arg $1 source_dir Repo to treat as the chezmoi source directory.
+# @arg $2 script Path of this script.
+# @arg $@ args Arguments for the script.
+# @exitcode The script's exit status.
+function run_script() {
+  local -r source_dir="$1"
+  local -r script="$2"
+  shift 2
+  CHEZMOI_SOURCE_DIR="${source_dir}" bash -- "${script}" "$@"
+}
+
 # @description Record one self-test result.
 # @arg $1 desc Case description.
 # @arg $2 ok "true" if the case passed.
@@ -180,6 +203,30 @@ function self_test() {
   check 'second run logs no rewrite' "$([[ "${result}" != *'rewrote'* ]] && echo true)"
 
   check 'missing hooks dir is a no-op' "$(repair_hooks_dir "${dir}/no-such-dir" && echo true)"
+
+  # End to end through the real entry point, against fixture repos. A commit
+  # hook runs with GIT_INDEX_FILE and friends pointing at the committing repo,
+  # and a user's config can set core.hooksPath; the fixture repos see neither.
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_PREFIX
+  export GIT_CONFIG_GLOBAL='/dev/null' GIT_CONFIG_NOSYSTEM=1
+  local script
+  script="$(realpath -- "${BASH_SOURCE[0]}")"
+  readonly script
+  local -r e2e="${root}/e2e"
+  local rc
+  local ok
+
+  make_fixture_repo "${e2e}/bad-arg"
+  cp -- "${e2e}/bad-arg/.git/hooks/pre-commit" "${bak}/bad-arg-pre-commit"
+  rc=0
+  run_script "${e2e}/bad-arg" "${script}" --selftest > /dev/null 2> "${e2e}/bad-arg.stderr" || rc=$?
+  ok='false'
+  if ((rc == EXIT_USAGE)) && [[ "$(wc --lines < "${e2e}/bad-arg.stderr")" == '1' ]] \
+    && grep --quiet --fixed-strings 'usage: ' -- "${e2e}/bad-arg.stderr" \
+    && cmp --quiet -- "${bak}/bad-arg-pre-commit" "${e2e}/bad-arg/.git/hooks/pre-commit"; then
+    ok='true'
+  fi
+  check 'unknown argument exits 2' "${ok}"
 
   rm --recursive --force -- "${root:?}"
   if ((failures > 0)); then
