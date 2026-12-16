@@ -567,8 +567,9 @@ than by the repo they come from:
 - **CI plumbing** — `actionlint` and `renovate-config-validator` (see below;
   nothing else validates either file).
 - **Local test suites** — `pin-digest-provenance-test` runs
-  `.dev/check-pin-digest-provenance.test.sh`, `lint-bash-test` runs
-  `.dev/lint-bash.test.sh`, and `xdg-defaults-self-test`,
+  `.dev/check-pin-digest-provenance.test.sh`, `check-paths-test` runs
+  `.dev/check-paths.test.sh`, `lint-bash-test` runs `.dev/lint-bash.test.sh`,
+  and `xdg-defaults-self-test`,
   `pre-commit-hooks-self-test`, `claude-config-apply-self-test`, and
   `atuin-import-self-test` run the `--self-test` tables built into
   `.chezmoiscripts/run_after_50-set-xdg-defaults.sh`,

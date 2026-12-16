@@ -85,6 +85,12 @@ repos:
         types: [text]
         pass_filenames: false
         verbose: true
+      - id: check-paths-test
+        name: check-paths test suite
+        entry: .dev/check-paths.test.sh
+        language: system
+        files: ^\.dev/check-paths(\.test)?\.sh$
+        pass_filenames: false
       - id: lint-bash-test
         name: lint-bash test suite
         entry: .dev/lint-bash.test.sh
