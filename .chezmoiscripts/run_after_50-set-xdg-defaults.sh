@@ -32,6 +32,12 @@ readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
 # How a self-test whose scratch directory cannot be made reports it.
 readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
+# Self-test fixtures: the browser .desktop id the stub home provides, and how
+# log writes the INFO, WARN, and ERROR levels.
+readonly FIREFOX_DESKTOP='firefox.desktop'
+readonly INFO_FIELD='INFO  '
+readonly WARN_FIELD='WARN  '
+readonly ERROR_FIELD='ERROR '
 readonly DIGITS='0123456789'
 readonly LOWER='abcdefghijklmnopqrstuvwxyz'
 readonly UPPER='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -419,7 +425,7 @@ function make_stub_home() {
   mkdir --parents -- "${dir}/home/.config" "${dir}/home/.local/share/applications" "${dir}/bin"
   printf '%s\n' 'BROWSER=firefox' 'TERMINAL=kitty' 'FILE_MANAGER=dolphin' 'VISUAL=kate' \
     > "${dir}/home/.config/profile.sh"
-  : > "${dir}/home/.local/share/applications/firefox.desktop"
+  : > "${dir}/home/.local/share/applications/${FIREFOX_DESKTOP}"
   local stub
   for stub in 'xdg-mime' 'xdg-settings'; do
     cat > "${dir}/bin/${stub}" << 'STUB'
@@ -487,7 +493,7 @@ function expect_browser_applied() {
   # The stub joins its arguments with spaces.
   local IFS=' '
   if ((rc == 0)) && grep --quiet --fixed-strings --line-regexp \
-    -- "xdg-mime default firefox.desktop ${BROWSER_HANDLERS[*]}" "${dir}/calls"; then
+    -- "xdg-mime default ${FIREFOX_DESKTOP} ${BROWSER_HANDLERS[*]}" "${dir}/calls"; then
     printf 'ok   %s\n' "${desc}"
     return 0
   fi
@@ -509,12 +515,12 @@ function self_test() {
     'app.zen_browser.zen.desktop' \
     desktop_for_bin 'flatpak run app.zen_browser.zen' || failures=$((failures + 1))
   assert_stdout 'native bin, flatpak-second candidates' \
-    'firefox.desktop
-org.mozilla.firefox.desktop' \
+    "${FIREFOX_DESKTOP}
+org.mozilla.firefox.desktop" \
     desktop_for_bin 'firefox' || failures=$((failures + 1))
   assert_stdout 'path-qualified bin' \
-    'firefox.desktop
-org.mozilla.firefox.desktop' \
+    "${FIREFOX_DESKTOP}
+org.mozilla.firefox.desktop" \
     desktop_for_bin '/usr/bin/firefox' || failures=$((failures + 1))
   assert_stdout 'single candidate arm' \
     'app.zen_browser.zen.desktop' \
@@ -644,7 +650,7 @@ debian-xterm.desktop' \
   # shellcheck disable=SC2329 # invoked indirectly via apply_defaults, not by name
   function read_var() { printf '%s\n' "${STUB_VAR_VALUE:-}"; }
   # shellcheck disable=SC2329 # invoked indirectly via apply_defaults, not by name
-  function desktop_exists() { [[ "$1" == 'firefox.desktop' ]]; }
+  function desktop_exists() { [[ "$1" == "${FIREFOX_DESKTOP}" ]]; }
 
   STUB_VAR_VALUE=''
   assert_stdout 'apply_defaults skips an unset variable' \
@@ -663,7 +669,7 @@ debian-xterm.desktop' \
 
   STUB_VAR_VALUE='/usr/bin/firefox'
   assert_stdout 'apply_defaults emits the applied desktop id' \
-    'firefox.desktop' \
+    "${FIREFOX_DESKTOP}" \
     apply_defaults 'browser' 'BROWSER' 'text/html' || failures=$((failures + 1))
 
   unset -f xdg-mime read_var desktop_exists
@@ -717,7 +723,7 @@ FIXTURE
     function grep() { return 2; }
     scan_stale_handlers_in "${scan_dir}" 2>&1 > /dev/null
   )" || scan_rc=$?
-  if ((scan_rc == 0)) && [[ "${stale_output}" == *"WARN  cannot scan ${mimeapps}"* ]]; then
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"${WARN_FIELD}cannot scan ${mimeapps}"* ]]; then
     printf 'ok   scan_stale_handlers warns when grep cannot read the file\n'
   else
     printf 'FAIL scan_stale_handlers warns when grep cannot read the file\n  exit: %s\n  got: %q\n' \
@@ -751,7 +757,7 @@ FIXTURE
   scan_rc=0
   stale_output="$(with_tmp_dir "${missing_dir}" scan_stale_handlers_in "${xdg_dir}" 2>&1 > /dev/null)" \
     || scan_rc=$?
-  if ((scan_rc == 0)) && [[ "${stale_output}" == *"WARN  cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"${WARN_FIELD}cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
     printf 'ok   scan_stale_handlers warns when its temp file cannot be written\n'
   else
     printf 'FAIL scan_stale_handlers warns when its temp file cannot be written\n  exit: %s\n  got: %q\n' \
@@ -764,7 +770,7 @@ FIXTURE
     function sort() { return 1; }
     scan_stale_handlers_in "${xdg_dir}" 2>&1 > /dev/null
   )" || scan_rc=$?
-  if ((scan_rc == 0)) && [[ "${stale_output}" == *"WARN  cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"${WARN_FIELD}cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
     printf 'ok   scan_stale_handlers warns when sort fails\n'
   else
     printf 'FAIL scan_stale_handlers warns when sort fails\n  exit: %s\n  got: %q\n' "${scan_rc}" "${stale_output}"
@@ -773,7 +779,8 @@ FIXTURE
   unset -f desktop_exists
   local resolve_rc=0 resolve_output
   resolve_output="$(with_tmp_dir "${missing_dir}" resolve_desktop 'kitty' 2>&1)" || resolve_rc=$?
-  if ((resolve_rc == 0)) && [[ "${resolve_output}" == *"WARN  cannot list .desktop candidates for 'kitty'"* ]]; then
+  if ((resolve_rc == 0)) \
+    && [[ "${resolve_output}" == *"${WARN_FIELD}cannot list .desktop candidates for 'kitty'"* ]]; then
     printf 'ok   resolve_desktop warns when its temp file cannot be written\n'
   else
     printf 'FAIL resolve_desktop warns when its temp file cannot be written\n  exit: %s\n  got: %q\n' \
@@ -788,8 +795,8 @@ FIXTURE
   mkdir -- "${stub_dir}"
   local -r stub_path="${stub_dir}:${PATH}"
   local -a xs_cases=(
-    'logs INFO on success|exit 0|INFO  browser: set firefox.desktop via xdg-settings'
-    'warns when xdg-settings rejects|exit 1|WARN  browser: xdg-settings rejected firefox.desktop'
+    "logs INFO on success|exit 0|${INFO_FIELD}browser: set ${FIREFOX_DESKTOP} via xdg-settings"
+    "warns when xdg-settings rejects|exit 1|${WARN_FIELD}browser: xdg-settings rejected ${FIREFOX_DESKTOP}"
   )
   local xs_case xs_desc xs_body xs_expect xs_output xs_rc
   for xs_case in "${xs_cases[@]}"; do
@@ -800,7 +807,7 @@ FIXTURE
     xs_output="$(
       # PATH puts the xdg-settings stub ahead of the real one.
       PATH="${stub_path}"
-      set_browser_via_xdg_settings 'firefox.desktop' 2>&1
+      set_browser_via_xdg_settings "${FIREFOX_DESKTOP}" 2>&1
     )" || xs_rc=$?
     if ((xs_rc == 0)) && [[ "${xs_output}" == *"${xs_expect}"* ]]; then
       printf 'ok   set_browser_via_xdg_settings %s\n' "${xs_desc}"
@@ -817,9 +824,9 @@ FIXTURE
     PATH="${stub_path}"
     # shellcheck disable=SC2329 # invoked by set_browser_via_xdg_settings, not by name
     function timeout() { return "${TIMEOUT_EXIT_STATUS}"; }
-    set_browser_via_xdg_settings 'firefox.desktop' 2>&1
+    set_browser_via_xdg_settings "${FIREFOX_DESKTOP}" 2>&1
   )" || xs_rc=$?
-  xs_expect="WARN  browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s"
+  xs_expect="${WARN_FIELD}browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s"
   if ((xs_rc == 0)) && [[ "${xs_output}" == *"${xs_expect}"* ]]; then
     printf 'ok   timeout exit 124 logs WARN and continues\n'
   else
@@ -831,7 +838,7 @@ FIXTURE
   xs_output="$(
     # PATH holds only the now-empty stub directory, so xdg-settings is absent.
     PATH="${stub_dir}"
-    set_browser_via_xdg_settings 'firefox.desktop' 2>&1
+    set_browser_via_xdg_settings "${FIREFOX_DESKTOP}" 2>&1
   )" || xs_rc=$?
   if ((xs_rc == 0)) && [[ -z "${xs_output}" ]]; then
     printf 'ok   set_browser_via_xdg_settings skips when xdg-settings is absent\n'
@@ -877,7 +884,7 @@ PROFILE
   TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" > /dev/null 2> "${e2e_dir}/no-tmp/stderr" \
     || e2e_rc=$?
   if ((e2e_rc == 0)) && [[ ! -e "${e2e_dir}/no-tmp/calls" ]] \
-    && grep --quiet --fixed-strings 'WARN  cannot create a temp directory' -- "${e2e_dir}/no-tmp/stderr"; then
+    && grep --quiet --fixed-strings "${WARN_FIELD}cannot create a temp directory" -- "${e2e_dir}/no-tmp/stderr"; then
     printf 'ok   unwritable TMPDIR warns and skips without failing\n'
   else
     printf 'FAIL unwritable TMPDIR warns and skips without failing\n  exit: %s\n' "${e2e_rc}"
@@ -887,8 +894,8 @@ PROFILE
   TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" "${SELF_TEST_FLAG}" > /dev/null \
     2> "${e2e_dir}/no-tmp/self-test.stderr" || e2e_rc=$?
   if ((e2e_rc == 1)) \
-    && [[ "$(grep --count --fixed-strings -- 'ERROR ' "${e2e_dir}/no-tmp/self-test.stderr")" == '1' ]] \
-    && grep --quiet --fixed-strings -- "ERROR ${TMP_DIR_ERROR}" "${e2e_dir}/no-tmp/self-test.stderr" \
+    && [[ "$(grep --count --fixed-strings -- "${ERROR_FIELD}" "${e2e_dir}/no-tmp/self-test.stderr")" == '1' ]] \
+    && grep --quiet --fixed-strings -- "${ERROR_FIELD}${TMP_DIR_ERROR}" "${e2e_dir}/no-tmp/self-test.stderr" \
     && ! grep --quiet --fixed-strings -- 'error: line' "${e2e_dir}/no-tmp/self-test.stderr"; then
     printf 'ok   self-test fails with an unwritable TMPDIR with one ERROR line\n'
   else
