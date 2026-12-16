@@ -109,14 +109,20 @@ function prune_wrappers() {
 # @description Copy one target's resolved store binary into the wrapper dir and
 #   setcap the copy. Skips missing tools, non-ELF targets (caps are ignored on
 #   scripts), and already-current wrappers (idempotent across path-unit fires).
-# @arg $1 name binary basename inside the user's nix profile
-# @arg $2 caps capabilities string in setcap(8) syntax
+# @arg $1 wrapper_dir directory holding the capped copies and their stamps
+# @arg $2 profile_bin the nix profile's bin directory
+# @arg $3 setcap path of the setcap binary
+# @arg $4 name binary basename inside the user's nix profile
+# @arg $5 caps capabilities string in setcap(8) syntax
 function apply_caps() {
-  local -r name="$1"
-  local -r caps="$2"
-  local -r link="${PROFILE_BIN}/${name}"
-  local -r wrapper="${WRAPPER_DIR}/${name}"
-  local -r stamp="${WRAPPER_DIR}/.${name}.src"
+  local -r wrapper_dir="$1"
+  local -r profile_bin="$2"
+  local -r setcap="$3"
+  local -r name="$4"
+  local -r caps="$5"
+  local -r link="${profile_bin}/${name}"
+  local -r wrapper="${wrapper_dir}/${name}"
+  local -r stamp="${wrapper_dir}/.${name}.src"
 
   if [[ ! -e "${link}" ]]; then
     log_info "skip ${name} (not installed)"
@@ -144,14 +150,14 @@ function apply_caps() {
   # capability set against the same +eip syntax, so it is immune to getcap's
   # =eip display normalization (a string-compare on getcap output never matches).
   if [[ -f "${stamp}" && -f "${wrapper}" && "$(cat "${stamp}")" == "${target}" ]] \
-    && "${SETCAP}" -v "${caps}" "${wrapper}" > /dev/null 2>&1; then
+    && "${setcap}" -v "${caps}" "${wrapper}" > /dev/null 2>&1; then
     log_info "${name} up to date"
     return 0
   fi
 
   log_info "wrapping ${name}: ${target} -> ${wrapper} (${caps})"
   install --mode=0755 --no-target-directory "${target}" "${wrapper}"
-  "${SETCAP}" "${caps}" "${wrapper}"
+  "${setcap}" "${caps}" "${wrapper}"
   printf '%s\n' "${target}" > "${stamp}"
 }
 
@@ -378,7 +384,7 @@ function main() {
   for entry in "${TARGETS[@]}"; do
     name="${entry%% *}"
     caps="${entry#* }"
-    apply_caps "${name}" "${caps}"
+    apply_caps "${WRAPPER_DIR}" "${PROFILE_BIN}" "${SETCAP}" "${name}" "${caps}"
   done
 }
 
