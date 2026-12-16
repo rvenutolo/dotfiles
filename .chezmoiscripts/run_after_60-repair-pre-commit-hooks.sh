@@ -433,6 +433,47 @@ function self_test() {
   fi
   check 'symlinked hook warns and is left unchanged' "${ok}"
 
+  # Stubs that fail, first on PATH in the child only, reach the branch where
+  # the temp file is written but cannot be put in place.
+  local -r failing_bin="${e2e}/failing-bin"
+  mkdir --parents -- "${failing_bin}/chmod-only" "${failing_bin}/chmod-and-rm"
+  local stub
+  for stub in "${failing_bin}/chmod-only/chmod" "${failing_bin}/chmod-and-rm/chmod" \
+    "${failing_bin}/chmod-and-rm/rm"; do
+    printf '%s\n' '#!/bin/sh' 'exit 1' > "${stub}"
+    chmod +x -- "${stub}"
+  done
+  local -a leftover_tmp=()
+
+  repo="${e2e}/write-fails"
+  hooks="${repo}/.git/hooks"
+  make_fixture_repo "${repo}"
+  cp -- "${hooks}/${FIXTURE_HOOK}" "${bak}/write-fails-hook"
+  rc=0
+  PATH="${failing_bin}/chmod-only:${PATH}" run_script "${repo}" "${script}" > /dev/null 2> "${repo}.stderr" \
+    || rc=$?
+  leftover_tmp=("${hooks}"/tmp.*)
+  ok='false'
+  if ((rc == 0)) && grep --quiet --fixed-strings "${WARN_FIELD}${hooks}/${FIXTURE_HOOK}" -- "${repo}.stderr" \
+    && cmp --quiet -- "${bak}/write-fails-hook" "${hooks}/${FIXTURE_HOOK}" && [[ ! -e "${leftover_tmp[0]}" ]]; then
+    ok='true'
+  fi
+  check 'failed hook write warns and leaves no temp file' "${ok}"
+
+  repo="${e2e}/remove-fails"
+  hooks="${repo}/.git/hooks"
+  make_fixture_repo "${repo}"
+  cp -- "${hooks}/${FIXTURE_HOOK}" "${bak}/remove-fails-hook"
+  rc=0
+  PATH="${failing_bin}/chmod-and-rm:${PATH}" run_script "${repo}" "${script}" > /dev/null 2> "${repo}.stderr" \
+    || rc=$?
+  ok='false'
+  if ((rc == 0)) && grep --quiet --fixed-strings "${WARN_FIELD}${hooks}/${FIXTURE_HOOK}: cannot remove" \
+    -- "${repo}.stderr" && cmp --quiet -- "${bak}/remove-fails-hook" "${hooks}/${FIXTURE_HOOK}"; then
+    ok='true'
+  fi
+  check 'failed temp file removal warns and does not fail' "${ok}"
+
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
     exit 1
