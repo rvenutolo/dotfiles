@@ -16,9 +16,14 @@
 # @exitcode 2 could not run: git failed, a file could not be read or rendered,
 # or no shell file is tracked
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 2
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
