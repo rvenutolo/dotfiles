@@ -154,7 +154,9 @@ function update_clone() {
 # @arg $1 clone_dir Source directory of the second instance.
 # @arg $2 config_file Config file of the second instance.
 # @arg $3 dest_dir Destination directory of the second instance.
-# @exitcode 0 on success or when the clone is absent, non-zero if init or apply fails.
+# @stderr A WARN when the clone is missing or is not updated, and one ERROR
+# line when init or apply fails.
+# @exitcode 0 on success or when the clone is absent, exits 1 if init or apply fails.
 function apply_claude_config() {
   local -r clone_dir="$1"
   local -r config_file="$2"
@@ -167,12 +169,12 @@ function apply_claude_config() {
   update_clone "${clone_dir}"
   if ! chezmoi init --config "${config_file}" --config-path "${config_file}" \
     --source "${clone_dir}" --destination "${dest_dir}"; then
-    log_warn 'claude-config: chezmoi init failed; not applying'
-    return 1
+    log_err 'claude-config: chezmoi init failed; not applying'
+    exit 1
   fi
   if ! chezmoi apply --config "${config_file}" --source "${clone_dir}" --destination "${dest_dir}"; then
-    log_warn 'claude-config: chezmoi apply failed'
-    return 1
+    log_err 'claude-config: chezmoi apply failed'
+    exit 1
   fi
 }
 
@@ -517,7 +519,7 @@ function validate_args() {
 
 # @description Apply the claude-config instance, or run the self-test.
 # @arg $1 mode Optional --self-test.
-# @exitcode 0 on success, non-zero when init or apply fails, 1 when the self-test fails.
+# @exitcode 0 on success, 1 when init or apply fails or the self-test fails.
 function main() {
   trap cleanup EXIT
   if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
