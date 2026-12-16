@@ -47,6 +47,9 @@ readonly TOOL_PATH='bin/tool'
 readonly TOOL_CONTENT="${BASH_SHEBANG}"$'\n# ID: tool'
 # What the stub linters log for the tool fixture.
 readonly TOOL_LINTED=$'shellcheck tool\nshfmt tool'
+readonly SETUP_PATH='run_onchange_setup.tmpl'
+readonly SETUP_CONTENT=$'{{- /* comment */ -}}\n'"${BASH_SHEBANG}"$'\n# ID: setup'
+readonly SETUP_LINTED=$'shellcheck setup rendered\nshfmt setup rendered'
 readonly NOTES_PATH='notes.txt'
 readonly BROKEN_TEMPLATE='run_once_x.tmpl'
 
@@ -128,7 +131,8 @@ function report() {
 # exits 1 when the content contains FAIL_MARKER. The stub chezmoi drops lines
 # that are a whole `{{ ... }}` action and appends RENDER_MARKER; it writes
 # RENDER_NOISE to stderr on success, and RENDER_ERROR and exits 1 when the
-# content contains BREAK_MARKER.
+# content contains BREAK_MARKER. It writes its --source value to
+# tmp_root/chezmoi-source.
 # @noargs
 function write_stubs() {
   local tool
@@ -156,9 +160,10 @@ STUB
   cat > "${tmp_root}/bin/chezmoi" << STUB
 #!/usr/bin/env bash
 set -Eeuo pipefail
-if [[ "\$1" != 'execute-template' ]]; then
+if [[ "\$1" != 'execute-template' || "\$2" != '--source' ]]; then
   exit 1
 fi
+printf '%s\n' "\$3" > '${tmp_root}/chezmoi-source'
 content="\$(cat)"
 if [[ "\${content}" == *'${BREAK_MARKER}'* ]]; then
   printf '%s\n' '${RENDER_ERROR}' >&2
@@ -210,23 +215,33 @@ function add_raw_fixture() {
   git -C "${repo}" add -- "${path}"
 }
 
-# @description Run repo's linter from repo with the stubs first on PATH,
-# capturing the stub log, stderr and exit status into linted, err and status.
-# @arg $1 ci value for CI; CI_UNSET leaves it unset
-# @arg $@ arguments for the linter, after the first
-function run_lint() {
-  local -r ci="$1"
-  shift
+# @description Run repo's linter from a directory with the stubs first on
+# PATH, capturing the stub log, stderr and exit status into linted, err and
+# status.
+# @arg $1 dir directory to run it from
+# @arg $2 ci value for CI; CI_UNSET leaves it unset
+# @arg $@ arguments for the linter, after the first two
+function run_lint_from() {
+  local -r dir="$1"
+  local -r ci="$2"
+  shift 2
   local -a env_args=("PATH=${tmp_root}/bin:${PATH}")
   if [[ "${ci}" != "${CI_UNSET}" ]]; then
     env_args+=("CI=${ci}")
   fi
   : > "${tmp_root}/linted"
   status=0
-  (cd -- "${repo}" && env --unset=CI "${env_args[@]}" .dev/lint-bash.sh "$@") \
+  (cd -- "${dir}" && env --unset=CI "${env_args[@]}" "${repo}/.dev/lint-bash.sh" "$@") \
     > /dev/null 2> "${tmp_root}/stderr" || status=$?
   linted="$(< "${tmp_root}/linted")"
   err="$(< "${tmp_root}/stderr")"
+}
+
+# @description Run repo's linter from repo; see run_lint_from.
+# @arg $1 ci value for CI; CI_UNSET leaves it unset
+# @arg $@ arguments for the linter, after the first
+function run_lint() {
+  run_lint_from "${repo}" "$@"
 }
 
 # @description Report a case that passes when status matches and linted
@@ -263,6 +278,7 @@ function expect() {
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
+  local chezmoi_source
   # Git exports GIT_DIR, GIT_INDEX_FILE and friends to hooks, and this suite
   # runs as a pre-commit hook. Inherited, they make every git command on a
   # scratch repository act on the real one instead. Unset all of them first.
@@ -286,14 +302,44 @@ function main() {
     $'shellcheck tool\nshfmt tool\nshellcheck other\nshfmt other' ''
 
   new_repo template "${GIT_INIT}"
-  add_fixture 'run_onchange_setup.tmpl' $'{{- /* comment */ -}}\n'"${BASH_SHEBANG}"$'\n# ID: setup'
+  add_fixture "${SETUP_PATH}" "${SETUP_CONTENT}"
   run_lint "${CI_UNSET}"
-  expect 'tmpl without .sh is rendered and linted' "${EXIT_OK}" \
-    $'shellcheck setup rendered\nshfmt setup rendered' ''
+  expect 'tmpl without .sh is rendered and linted' "${EXIT_OK}" "${SETUP_LINTED}" ''
   if [[ "${err}" != *"${RENDER_NOISE}"* ]]; then
     report 'stderr of a successful render is not shown' 0 ''
   else
     report 'stderr of a successful render is not shown' 1 "err=${err}"
+  fi
+
+  new_repo elsewhere "${GIT_INIT}"
+  add_fixture "${SETUP_PATH}" "${SETUP_CONTENT}"
+  add_fixture "${TOOL_PATH}" "${TOOL_CONTENT}"
+  : > "${tmp_root}/chezmoi-source"
+  run_lint_from "${tmp_root}" "${CI_UNSET}"
+  expect 'run from another directory lints its own repository' "${EXIT_OK}" \
+    "${SETUP_LINTED}"$'\n'"${TOOL_LINTED}" ''
+  chezmoi_source="$(< "${tmp_root}/chezmoi-source")"
+  if [[ "${chezmoi_source}" == "${repo}" ]]; then
+    report 'run from another directory renders with its own repository as source' 0 ''
+  else
+    report 'run from another directory renders with its own repository as source' 1 \
+      "source=${chezmoi_source} want=${repo}"
+  fi
+
+  # A grep that cannot search a template (exit 2) must not read as "no
+  # shebang".
+  new_repo grep-error "${GIT_INIT}"
+  add_fixture "${SETUP_PATH}" "${SETUP_CONTENT}"
+  add_fixture "${TOOL_PATH}" "${TOOL_CONTENT}"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "${tmp_root}/bin/grep"
+  chmod +x -- "${tmp_root}/bin/grep"
+  run_lint "${CI_UNSET}"
+  rm --force -- "${tmp_root:?}/bin/grep"
+  expect 'grep error on a template exits 2' "${EXIT_CANNOT_RUN}" '' 'setup'
+  if [[ "${err}" == *"cannot read ${SETUP_PATH}"* ]]; then
+    report 'grep error names the template' 0 ''
+  else
+    report 'grep error names the template' 1 "err=${err}"
   fi
 
   new_repo template-not-shell "${GIT_INIT}"
