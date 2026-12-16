@@ -18,9 +18,6 @@ set -Eeuo pipefail
 shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
-# prune_wrappers lists the wrapper dir with a glob, which must see its dot-named
-# stamps and expand to nothing in an empty dir.
-shopt -s dotglob nullglob
 
 # Format: "<binary-name-in-PATH> <caps-string>"
 readonly TARGETS=(
@@ -55,6 +52,8 @@ readonly ELF_HEADER=$'\x7fELF'
 
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
+# Filled by list_entries.
+listed_entries=()
 # The temp file a wrapper or stamp is written to before it is renamed into
 # place; the EXIT trap removes one left by a failure.
 tmp_file=''
@@ -123,6 +122,27 @@ function contains() {
   return 1
 }
 
+# @description List every entry of a directory, dot-named ones included, and
+#   nothing for an empty directory. dotglob and nullglob are set only for the
+#   glob and then restored.
+# @arg $1 dir directory to list
+# @set listed_entries the entries' paths
+function list_entries() {
+  local -r dir="$1"
+  local -a restore=()
+  if ! shopt -q dotglob; then
+    restore+=('dotglob')
+  fi
+  if ! shopt -q nullglob; then
+    restore+=('nullglob')
+  fi
+  shopt -s dotglob nullglob
+  listed_entries=("${dir:?}"/*)
+  if ((${#restore[@]} > 0)); then
+    shopt -u "${restore[@]}"
+  fi
+}
+
 # @description Remove every wrapper dir entry that does not belong to a listed
 #   target whose profile link still resolves: the wrapper and stamp of a tool
 #   dropped from TARGETS or from the nix profile, and anything else left there,
@@ -138,8 +158,10 @@ function prune_wrappers() {
   local -r wrapper_dir="$1"
   local -r profile_bin="$2"
   shift 2
+  list_entries "${wrapper_dir}"
+  local -ra paths=("${listed_entries[@]}")
   local path entry name
-  for path in "${wrapper_dir:?}"/*; do
+  for path in "${paths[@]}"; do
     if [[ -d "${path}" && ! -L "${path}" ]]; then
       continue
     fi
@@ -326,8 +348,8 @@ function wrapper_gone() {
 # @arg $1 dir Directory to count.
 function entry_count() {
   local -r dir="$1"
-  local -ra entries=("${dir}"/*)
-  printf '%s' "${#entries[@]}"
+  list_entries "${dir}"
+  printf '%s' "${#listed_entries[@]}"
 }
 
 # @description Make a case directory for apply_caps with a stub setcap that
