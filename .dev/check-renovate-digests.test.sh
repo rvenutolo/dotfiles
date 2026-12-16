@@ -151,6 +151,18 @@ function main() {
   run_checker "${tree}" "${tree}"
   expect 'next tagged entry digest does not count' "${EXIT_MISSING}" "${NO_DIGEST}${TAG_A}" "${TAG_B}"
 
+  tree="${tmp_root}/unterminated-tag"
+  write_externals "${tree}" "${TAG_A}" "['a']" "${URL_A}" '' "${TAG_B}"
+  truncate --size=-1 -- "${tree}/${EXTERNALS_NAME}"
+  run_checker "${tree}" "${tree}"
+  expect 'tagged comment on an unterminated last line is reported' "${EXIT_MISSING}" "${NO_DIGEST}${TAG_B}" "${TAG_A}"
+
+  tree="${tmp_root}/unterminated-url"
+  write_externals "${tree}" "${TAG_A}" "['a']" "${URL_A}"
+  truncate --size=-1 -- "${tree}/${EXTERNALS_NAME}"
+  run_checker "${tree}" "${tree}"
+  expect 'digest url on an unterminated last line passes' "${EXIT_OK}" ''
+
   tree="${tmp_root}/absent"
   make_tree "${tree}"
   run_checker "${tree}" "${tree}"
