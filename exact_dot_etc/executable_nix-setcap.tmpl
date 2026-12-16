@@ -6,6 +6,9 @@
 # capped copy shadows the store binary. Wrappers of tools no longer listed or
 # installed are removed. Runs as root from a systemd system path unit watching
 # the nix profile; no sudo required.
+#
+# Runs with no arguments from the service; --self-test runs the built-in suite
+# (the nix-setcap-self-test pre-commit hook).
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -26,6 +29,11 @@ readonly TARGETS=(
 readonly PROFILE_BIN="{{ .chezmoi.homeDir }}/.nix-profile/bin"
 readonly WRAPPER_DIR='/usr/local/lib/netcaps'
 readonly SETCAP='/usr/sbin/setcap'
+readonly EXIT_USAGE=2
+readonly SELF_TEST_FLAG='--self-test'
+
+# Set once the self-test makes its scratch directory; the EXIT trap removes it.
+self_test_root=''
 
 function log() {
   printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
@@ -33,6 +41,14 @@ function log() {
 function log_info() { log INFO "$*"; }
 function log_warn() { log WARN "$*"; }
 function log_err() { log ERROR "$*"; }
+
+# @description Remove the self-test's scratch directory, if one is left.
+# @noargs
+function cleanup() {
+  if [[ -n "${self_test_root}" ]]; then
+    rm --recursive --force -- "${self_test_root}"
+  fi
+}
 
 # @description Succeed when the first argument equals any of the remaining ones.
 # @arg $1 needle value to look for
@@ -132,10 +148,30 @@ function apply_caps() {
   printf '%s\n' "${target}" > "${stamp}"
 }
 
+# @description Exit with a usage line unless the arguments are none or exactly
+# --self-test, so a mistyped flag cannot fall through to the live run.
+# @arg $@ args Command-line arguments of the script.
+# @stderr One usage line when an argument is not accepted.
+# @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
+function validate_args() {
+  if (($# == 0)); then
+    return 0
+  fi
+  if (($# == 1)) && [[ "$1" == "${SELF_TEST_FLAG}" ]]; then
+    return 0
+  fi
+  log_err "usage: nix-setcap [${SELF_TEST_FLAG}]"
+  exit "${EXIT_USAGE}"
+}
+
 # @description Ensure tools + wrapper dir exist, prune stale entries, then wrap
-#   every target.
-# @noargs
+#   every target, or run the self-test.
+# @arg $1 mode Optional --self-test.
 function main() {
+  trap cleanup EXIT
+  if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
+    self_test
+  fi
   if [[ ! -x "${SETCAP}" ]]; then
     log_err "missing ${SETCAP}"
     exit 1
@@ -156,4 +192,5 @@ function main() {
   done
 }
 
+validate_args "$@"
 main "$@"
