@@ -44,9 +44,30 @@ function verify_checksum() {
   fi
 }
 
+# @description Decrypt the passphrase-protected age identity, allowing
+# MAX_PASSPHRASE_TRIES attempts; die at once when stdin is not a terminal, as
+# age then cannot ask for the passphrase.
+# @arg $1 string Encrypted identity content
+# @arg $2 string Output path for the decrypted identity
+function decrypt_age_key() {
+  local -r content="$1"
+  local -r output="$2"
+  if [[ ! -t 0 ]]; then
+    die "decrypting ${output} needs a terminal for the passphrase"
+  fi
+  local -i tries=0
+  until age --decrypt --output "${output}" <<< "${content}"; do
+    tries=$((tries + 1))
+    if ((tries >= MAX_PASSPHRASE_TRIES)); then
+      die "decrypting ${output} failed after ${MAX_PASSPHRASE_TRIES} tries"
+    fi
+  done
+}
+
 readonly KEYS_DIR="${HOME}/{{ .paths.keys_dir }}"
 readonly AGE_PRIVATE_KEY_FILE="${HOME}/{{ .paths.age_private_key_file }}"
 readonly AGE_KEY_SHA256='{{ .checksums.crypt_age_key }}'
+readonly MAX_PASSPHRASE_TRIES=5
 declare -rA KEY_FILE_SHA256=(
   ['id_ed25519']='{{ .checksums.crypt_id_ed25519 }}'
   ['id_ed25519.pub']='{{ .checksums.crypt_id_ed25519_pub }}'
@@ -70,7 +91,7 @@ function main() {
     if [[ -n "${age_key_content}" ]]; then
       verify_checksum 'age.key' "${AGE_KEY_SHA256}" "${age_key_content}"
       log "Decrypting: ${AGE_PRIVATE_KEY_FILE}"
-      until age --decrypt --output "${AGE_PRIVATE_KEY_FILE}" <<< "${age_key_content}"; do :; done
+      decrypt_age_key "${age_key_content}" "${AGE_PRIVATE_KEY_FILE}"
     else
       die 'age key file content is empty'
     fi
