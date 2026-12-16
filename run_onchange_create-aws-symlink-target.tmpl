@@ -17,7 +17,8 @@ shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
-readonly AWS_CACHE_DIR='{{ .chezmoi.homeDir }}/{{ .paths.xdg_cache_home }}/aws'
+readonly XDG_CACHE_DIR='{{ .chezmoi.homeDir }}/{{ .paths.xdg_cache_home }}'
+readonly AWS_CACHE_DIR="${XDG_CACHE_DIR}/aws"
 readonly AWS_CACHE_DIR_MODE='0700'
 
 # @description Write one timestamped, levelled line to stderr.
@@ -58,9 +59,14 @@ function log_err() {
 }
 
 # @description Create the AWS cache directory and restrict it to the owner.
+#   A new directory is created with its final mode, so it is never readable by
+#   others; chmod tightens one that already exists.
 # @noargs
 function main() {
-  mkdir --parents "${AWS_CACHE_DIR}"
+  if [[ ! -d "${AWS_CACHE_DIR}" ]]; then
+    mkdir --parents -- "${XDG_CACHE_DIR}"
+    mkdir --mode="${AWS_CACHE_DIR_MODE}" -- "${AWS_CACHE_DIR}"
+  fi
   chmod "${AWS_CACHE_DIR_MODE}" -- "${AWS_CACHE_DIR}"
 }
 
