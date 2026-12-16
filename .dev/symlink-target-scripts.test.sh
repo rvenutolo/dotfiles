@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 
 # @description Test suite for the scripts that create symlink targets:
-# dot_config/exact_micro/run_onchange_create-buffer-symlink-target and
-# run_onchange_create-aws-symlink-target.tmpl. Runs each under a scratch HOME,
-# rendering the template with its home directory replaced by that scratch
-# directory, so nothing under the real home is created.
+# dot_config/exact_micro/run_onchange_create-buffer-symlink-target.tmpl and
+# run_onchange_create-aws-symlink-target.tmpl. Renders each script, and the
+# symlink whose target it creates, with the home directory replaced by a scratch
+# HOME, then runs the script there, so nothing under the real home is created.
 # Runs from the symlink-target-scripts-test pre-commit hook and by hand.
 # @noargs
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: chezmoi is missing or a template's home directory
-# reference changed
+# @exitcode 2 could not run: chezmoi is missing or a template lacks the home
+# directory reference
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -28,8 +28,11 @@ SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
-readonly MICRO_SCRIPT="${REPO_ROOT}/dot_config/exact_micro/run_onchange_create-buffer-symlink-target"
+readonly MICRO_TEMPLATE="${REPO_ROOT}/dot_config/exact_micro/run_onchange_create-buffer-symlink-target.tmpl"
+readonly MICRO_LINK="${REPO_ROOT}/dot_config/exact_micro/symlink_buffers.tmpl"
 readonly AWS_TEMPLATE="${REPO_ROOT}/run_onchange_create-aws-symlink-target.tmpl"
+readonly AWS_LINK="${REPO_ROOT}/symlink_dot_aws.tmpl"
+readonly -a TEMPLATES=("${MICRO_TEMPLATE}" "${MICRO_LINK}" "${AWS_TEMPLATE}" "${AWS_LINK}")
 # The templates' home directory reference, which render replaces.
 readonly HOME_DIR_REF='{{ .chezmoi.homeDir }}'
 readonly EXIT_OK=0
@@ -131,6 +134,15 @@ function render() {
   chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"
 }
 
+# @description Print where a symlink template's link points under the case's
+# scratch HOME.
+# @arg $1 link symlink template path
+function link_target() {
+  local -r link="$1"
+  render "${link}" "${case_home}/link"
+  printf '%s' "$(< "${case_home}/link")"
+}
+
 # @description Run a script under the case's scratch HOME with an environment,
 # and record its exit status and stderr.
 # @arg $1 script script path
@@ -162,38 +174,45 @@ function main() {
     log_err 'chezmoi not found'
     exit "${EXIT_CANNOT_RUN}"
   fi
-  if ! grep --quiet --fixed-strings -- "${HOME_DIR_REF}" "${AWS_TEMPLATE}"; then
-    log_err "home directory reference not found in ${AWS_TEMPLATE}: ${HOME_DIR_REF}"
-    exit "${EXIT_CANNOT_RUN}"
-  fi
+  local template
+  for template in "${TEMPLATES[@]}"; do
+    if ! grep --quiet --fixed-strings -- "${HOME_DIR_REF}" "${template}"; then
+      log_err "home directory reference not found in ${template}: ${HOME_DIR_REF}"
+      exit "${EXIT_CANNOT_RUN}"
+    fi
+  done
   trap cleanup EXIT
   tmp_root="$(mktemp --directory)"
+  local target
 
   new_home
-  run_script "${MICRO_SCRIPT}"
-  report 'micro: creates the buffers directory under the default state home' \
-    "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && -d "${case_home}/.local/state/micro/buffers" ]] \
-      && printf '%s' 'true')" "status=${status} err=${err}"
-  run_script "${MICRO_SCRIPT}"
+  target="$(link_target "${MICRO_LINK}")"
+  render "${MICRO_TEMPLATE}" "${case_home}/micro.sh"
+  run_script "${case_home}/micro.sh"
+  report 'micro: creates the directory the buffers link points at' \
+    "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && -d "${target}" ]] && printf '%s' 'true')" \
+    "status=${status} target=${target} err=${err}"
+  run_script "${case_home}/micro.sh"
   report 'micro: a second run succeeds' "$([[ "${status}" -eq "${EXIT_OK}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err}"
 
   new_home
+  target="$(link_target "${AWS_LINK}")"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh"
-  report "aws: creates the cache directory with mode ${AWS_DIR_MODE}" \
-    "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}"
-      && "$(dir_mode "${case_home}/.cache/aws")" == "${AWS_DIR_MODE}" ]] && printf '%s' 'true')" \
-    "status=${status} mode=$(dir_mode "${case_home}/.cache/aws") err=${err}"
+  report "aws: creates the directory the link points at with mode ${AWS_DIR_MODE}" \
+    "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] \
+      && printf '%s' 'true')" "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
   new_home
-  mkdir --parents -- "${case_home}/.cache"
-  mkdir --mode="${LOOSE_MODE}" -- "${case_home}/.cache/aws"
+  target="$(link_target "${AWS_LINK}")"
+  mkdir --parents -- "$(dirname -- "${target}")"
+  mkdir --mode="${LOOSE_MODE}" -- "${target}"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh"
-  report "aws: tightens an existing cache directory to mode ${AWS_DIR_MODE}" \
-    "$([[ "${status}" -eq "${EXIT_OK}" && "$(dir_mode "${case_home}/.cache/aws")" == "${AWS_DIR_MODE}" ]] \
-      && printf '%s' 'true')" "status=${status} mode=$(dir_mode "${case_home}/.cache/aws") err=${err}"
+  report "aws: tightens an existing directory to mode ${AWS_DIR_MODE}" \
+    "$([[ "${status}" -eq "${EXIT_OK}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] && printf '%s' 'true')" \
+    "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed > 0)); then

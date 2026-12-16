@@ -287,7 +287,7 @@ repos:
         name: symlink target scripts test suite
         entry: .dev/symlink-target-scripts.test.sh
         language: system
-        files: ^(\.dev/symlink-target-scripts\.test\.sh|dot_config/exact_micro/run_onchange_create-buffer-symlink-target|run_onchange_create-aws-symlink-target\.tmpl)$
+        files: ^(\.dev/symlink-target-scripts\.test\.sh|dot_config/exact_micro/run_onchange_create-buffer-symlink-target\.tmpl|dot_config/exact_micro/symlink_buffers\.tmpl|symlink_dot_aws\.tmpl|run_onchange_create-aws-symlink-target\.tmpl)$
         pass_filenames: false
       - id: validate-env-test
         name: validate-env test suite
