@@ -26,6 +26,8 @@ readonly HISTORY_REL='bash/history'
 readonly MARKER_REL='atuin/bash-history-imported'
 readonly SELF_TEST_FLAG='--self-test'
 readonly EXIT_USAGE=2
+# Level field of an ERROR log line, as the self-test matches it.
+readonly ERROR_FIELD='ERROR '
 
 # Self-test scratch directory, removed by the EXIT trap self_test arms.
 tmp_root=''
@@ -184,9 +186,20 @@ STUB
   check 'failed import exits non-zero without marker' \
     "$([[ "${rc}" != 0 && ! -e "${fail_marker}" ]] && printf 'true')"
 
+  # Through the real entry point in a child process, so set -e and the ERR trap
+  # are in force as on a live apply.
   local script_path
   script_path="$(realpath -- "${BASH_SOURCE[0]}")"
   readonly script_path
+  local -r e2e_state="${root}/state-e2e"
+  mkdir --parents -- "${e2e_state}/${HISTORY_REL%/*}"
+  printf '%s\n' 'echo PAYLOAD_RAN' > "${e2e_state}/${HISTORY_REL}"
+  rc=0
+  output="$(env --ignore-environment "PATH=${stub}:${tools}" "HOME=${root}" "XDG_STATE_HOME=${e2e_state}" \
+    "${BASH}" -- "${script_path}" 2>&1)" || rc=$?
+  check 'failed import through main: exit 1 with one ERROR line and no ERR trap line' \
+    "$([[ "${rc}" -eq 1 && "${output}" == *"${ERROR_FIELD}atuin history import: importing"*'failed'
+      && "${output}" != *$'\n'* && "${output}" != *'error: line'* ]] && printf 'true')"
   local -r interactive="${script_path%/*}/../dot_config/exact_bash/interactive.bash"
   local -r histfile_line="export HISTFILE=\"\${XDG_STATE_HOME}/${HISTORY_REL}\""
   check 'HISTFILE matches interactive.bash' \
