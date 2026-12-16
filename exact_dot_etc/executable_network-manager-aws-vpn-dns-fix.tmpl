@@ -204,7 +204,7 @@ function main() {
 }
 
 if (($# < 2)); then
-  log_err 'usage: 99-vpn-dns-fix <interface> <action>'
+  log_err "usage: ${0##*/} <interface> <action>"
   exit "${EXIT_USAGE}"
 fi
 main "$@"
