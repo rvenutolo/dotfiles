@@ -372,7 +372,8 @@ function scan_stale_handlers() {
   return 0
 }
 
-# @description Assert that a command's stdout equals an expected string.
+# @description Assert that a command exits 0 and its stdout equals an
+# expected string.
 # @arg $1 desc Human-readable case description.
 # @arg $2 expected Expected stdout (may be multi-line).
 # @arg $@ rest Command and arguments to run.
@@ -381,12 +382,13 @@ function assert_stdout() {
   local -r expected="$2"
   shift 2
   local actual
-  actual="$("$@" 2> /dev/null || true)" # only stdout is compared
-  if [[ "${actual}" == "${expected}" ]]; then
+  local -i status=0
+  actual="$("$@" 2> /dev/null)" || status=$?
+  if ((status == 0)) && [[ "${actual}" == "${expected}" ]]; then
     printf 'ok   %s\n' "${desc}"
     return 0
   fi
-  printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "${desc}" "${expected}" "${actual}"
+  printf 'FAIL %s\n  expected: %q\n  actual:   %q\n  exit:     %s\n' "${desc}" "${expected}" "${actual}" "${status}"
   return 1
 }
 
