@@ -39,6 +39,7 @@ readonly EXIT_OK=0
 readonly EXIT_CANNOT_RUN=2
 readonly AWS_DIR_MODE='700'
 readonly LOOSE_MODE='755'
+readonly STUB_MODE='755'
 
 tmp_root=''
 declare -i passed=0
@@ -146,7 +147,8 @@ function link_target() {
 # @description Run a script under the case's scratch HOME with an environment,
 # and record its exit status and stderr.
 # @arg $1 script script path
-# @arg $@ env extra NAME=value environment entries
+# @arg $@ env extra NAME=value environment entries (a PATH entry replaces the
+#   default)
 # @set status, err
 function run_script() {
   local -r script="$1"
@@ -183,6 +185,12 @@ function main() {
   done
   trap cleanup EXIT
   tmp_root="$(mktemp --directory)"
+  # A umask that leaves new directories group- and world-readable, so the
+  # mode cases do not depend on the caller's umask.
+  umask 022
+  mkdir --parents -- "${tmp_root}/no-chmod"
+  printf '%s\n' '#!/usr/bin/env bash' ':' > "${tmp_root}/no-chmod/chmod"
+  chmod "${STUB_MODE}" -- "${tmp_root}/no-chmod/chmod"
   local target
 
   new_home
@@ -211,6 +219,14 @@ function main() {
   report "aws: creates the directory the link points at with mode ${AWS_DIR_MODE}" \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] \
       && printf '%s' 'true')" "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
+
+  new_home
+  target="$(link_target "${AWS_LINK}")"
+  render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
+  run_script "${case_home}/aws.sh" "PATH=${tmp_root}/no-chmod:${PATH}"
+  report "aws: a new directory is mode ${AWS_DIR_MODE} from creation, without chmod" \
+    "$([[ "${status}" -eq "${EXIT_OK}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] && printf '%s' 'true')" \
+    "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
   new_home
   target="$(link_target "${AWS_LINK}")"
