@@ -45,6 +45,8 @@ readonly EXIT_CANNOT_RUN=2
 readonly WORKFLOW_DIR='.github/workflows'
 readonly WORKFLOW='ci.yaml'
 readonly WORKFLOW_PATH="${WORKFLOW_DIR}/${WORKFLOW}"
+# A second workflow holding one unchanged pin; see write_anchor_pins.
+readonly ANCHOR_WORKFLOW='anchor.yaml'
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
 # The base ref the git-ref cases check against: the scratch repo's one commit.
 readonly HEAD_REF='HEAD'
@@ -75,7 +77,6 @@ readonly CANNOT_READ_MSG='cannot read'
 readonly NO_FILES_MSG='no scanned files'
 readonly TWO_PINS_BANNER='2 pin(s) across 2 file(s)'
 readonly ONE_PIN='1 pin(s)'
-readonly ZERO_PINS='0 pin(s)'
 
 pair_base=''
 pair_head=''
@@ -144,6 +145,18 @@ function write_workflow() {
       printf '      - uses: %s\n' "${uses}"
     done
   } > "${root}/${WORKFLOW_DIR}/${name}"
+}
+
+# @description Write a second workflow holding one digest pin, the same on
+# both sides, so a case whose own pins count zero still scans a pin: the gate
+# exits 2 when the head side has none.
+# @arg $1 base tree root
+# @arg $2 head tree root
+function write_anchor_pins() {
+  local -r base="$1"
+  local -r head="$2"
+  write_workflow "${base}" "${ANCHOR_WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
+  write_workflow "${head}" "${ANCHOR_WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
 }
 
 # @description Write a minimal .pre-commit-config.yaml from `url|revline`
@@ -388,7 +401,8 @@ function case_local_action_ignored() {
   local -r head="${pair_head}"
   write_workflow "${base}" "${WORKFLOW}" './.github/actions/setup'
   write_workflow "${head}" "${WORKFLOW}" './.github/actions/setup'
-  assert_case 'local composite action ignored' "${EXIT_OK}" "${ZERO_PINS}" "${base}" "${head}"
+  write_anchor_pins "${base}" "${head}"
+  assert_case 'local composite action ignored' "${EXIT_OK}" "${ONE_PIN}" "${base}" "${head}"
 }
 
 # @description A pin shape the gate cannot parse is a silent coverage gap, so
@@ -456,7 +470,8 @@ repos:
         entry: '^\s*rev:(?![ \t]*[0-9a-fA-F]{40})'
 YAML
   cp -- "${base}/${PRE_COMMIT_FILE}" "${head}/${PRE_COMMIT_FILE}"
-  assert_case "a hook's entry: regex is not a pin" "${EXIT_OK}" "${ZERO_PINS}" "${base}" "${head}"
+  write_anchor_pins "${base}" "${head}"
+  assert_case "a hook's entry: regex is not a pin" "${EXIT_OK}" "${ONE_PIN}" "${base}" "${head}"
 }
 
 # @description Write the workflow file with the given `env:` block lines,
@@ -523,7 +538,8 @@ function case_tool_version_only() {
   new_pair 'tool-version-only'
   write_workflow_env "${pair_base}" "${PRE_COMMIT_COMMENT}" '  PRE_COMMIT_VERSION: 4.6.0'
   write_workflow_env "${pair_head}" "${PRE_COMMIT_COMMENT}" '  PRE_COMMIT_VERSION: 4.7.0'
-  assert_case 'version-only tool pin bump passes' "${EXIT_OK}" "${ZERO_PINS}" "${pair_base}" "${pair_head}"
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  assert_case 'version-only tool pin bump passes' "${EXIT_OK}" "${ONE_PIN}" "${pair_base}" "${pair_head}"
 }
 
 # @description A sha256 separated from its version line is skipped by
@@ -563,7 +579,8 @@ function case_tool_unannotated_version_ignored() {
   new_pair 'tool-unannotated'
   write_workflow_env "${pair_base}" '  FOO_VERSION: 1'
   write_workflow_env "${pair_head}" '  FOO_VERSION: 2'
-  assert_case 'unannotated _VERSION is ignored' "${EXIT_OK}" "${ZERO_PINS}" "${pair_base}" "${pair_head}"
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  assert_case 'unannotated _VERSION is ignored' "${EXIT_OK}" "${ONE_PIN}" "${pair_base}" "${pair_head}"
 }
 
 # @description sha256 letter case is not a repoint.
@@ -674,7 +691,8 @@ function case_tool_version_comment_without_sha_accepted() {
   local -ra pin=("${PRE_COMMIT_COMMENT}" '  PRE_COMMIT_VERSION: 4.7.0  # note')
   write_workflow_env "${pair_base}" "${pin[@]}"
   write_workflow_env "${pair_head}" "${pin[@]}"
-  assert_case 'commented version-only pin passes' "${EXIT_OK}" "${ZERO_PINS}" "${pair_base}" "${pair_head}"
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  assert_case 'commented version-only pin passes' "${EXIT_OK}" "${ONE_PIN}" "${pair_base}" "${pair_head}"
 }
 
 # @description `versioning=` is part of the preset's grammar and must pass.

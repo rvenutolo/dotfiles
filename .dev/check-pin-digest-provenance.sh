@@ -43,8 +43,8 @@
 # so unrecognized shapes exit 2 rather than passing as a no-op comparison.
 #
 # It checks the repo it lives in, found from its own path, so it runs the same
-# from any working directory. A side with no scanned file at all exits 2: a
-# check with no input has compared nothing.
+# from any working directory. A side with no scanned file at all, or a head
+# side with no pin, exits 2: a check with no input has compared nothing.
 #
 # Runs in CI as the `pin-provenance` job, on pull_request events only, and
 # not as a pre-commit hook. The pre-commit hook runs its self-test instead,
@@ -540,6 +540,9 @@ function main() {
   # one ERROR line and no ERR-trap line from the subshell it would exit.
   collect_tuples 'head' > "${tmp_dir}/head-${TUPLES_NAME}"
   collect_tuples 'base' > "${tmp_dir}/base-${TUPLES_NAME}"
+  # Base pins may all be in an older shape the extractors skip, but a head
+  # side with no pin means the check compared nothing.
+  [[ -s "${tmp_dir}/head-${TUPLES_NAME}" ]] || die_op 'no pins on the head side'
   local head_tuples base_tuples
   head_tuples="$(< "${tmp_dir}/head-${TUPLES_NAME}")"
   base_tuples="$(< "${tmp_dir}/base-${TUPLES_NAME}")"
