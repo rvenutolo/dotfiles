@@ -584,9 +584,11 @@ than by the repo they come from:
   `.dev/check-encrypted-templates-env.test.sh`, and `get-keys-test` runs
   `.dev/get-keys.test.sh`, which renders the get-keys bootstrap script and runs
   it with stub `curl` and `age` under a scratch `HOME` (`script` supplies the
-  terminal the passphrase prompt needs). These are the repo's own tests, not third-party
-  linters; a change to any of these scripts that breaks its suite fails the
-  commit.
+  terminal the passphrase prompt needs). `install-packages-test` runs
+  `.dev/install-packages.test.sh`, which renders the package bootstrap script
+  once per distro family and runs it against a stub `sudo`. These are the
+  repo's own tests, not third-party linters; a change to any of these scripts
+  that breaks its suite fails the commit.
 
 Keep this list in step with the file: a hook nobody knows about is one nobody
 maintains.

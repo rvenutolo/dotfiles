@@ -253,3 +253,9 @@ repos:
         language: system
         files: ^(\.dev/get-keys\.test\.sh|\.chezmoiscripts/run_once_before_01-get-keys\.sh\.tmpl|\.chezmoidata\.yaml)$
         pass_filenames: false
+      - id: install-packages-test
+        name: install-packages test suite
+        entry: .dev/install-packages.test.sh
+        language: system
+        files: ^(\.dev/install-packages\.test\.sh|\.chezmoiscripts/run_onchange_before_00-install-packages\.sh\.tmpl)$
+        pass_filenames: false
