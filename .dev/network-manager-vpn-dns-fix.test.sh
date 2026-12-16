@@ -311,8 +311,8 @@ printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' -- "${pushed}"
-  report "no arguments: exit ${EXIT_USAGE} with one usage line" \
-    "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *'ERROR usage: '* && "${err}" != *$'\n'*
+  report "no arguments: exit ${EXIT_USAGE} with one usage line naming the script" \
+    "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *"ERROR usage: ${script##*/} <interface> <action>"* && "${err}" != *$'\n'*
       && "${reads}" -eq 0 ]] && printf '%s' 'true')" "status=${status} reads=${reads} err=${err}"
   run_script "${script}" 'true' "${INTERFACE}" -- "${pushed}"
   report "interface only: exit ${EXIT_USAGE} with one usage line" \
