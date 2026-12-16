@@ -156,6 +156,15 @@ function check_git_repos_have_paths() {
   done
 }
 
+# @description Log the usage line and exit 2.
+# @noargs
+# @stderr the usage line
+# @exitcode 2 always
+function usage() {
+  log_err "usage: ${0##*/} [--git-repos-only]"
+  exit "${EXIT_CANNOT_RUN}"
+}
+
 # @description Run the checks the mode selects and exit with the outcome.
 # @arg $1 mode optional; `--git-repos-only` to skip the $HOME existence check
 # @stderr one line per violation, or one error line
@@ -175,8 +184,7 @@ function main() {
       check_paths_exist
       ;;
     *)
-      log_err "usage: ${0##*/} [--git-repos-only]"
-      exit "${EXIT_CANNOT_RUN}"
+      usage
       ;;
   esac
   check_git_repos_have_paths
@@ -186,4 +194,7 @@ function main() {
   fi
 }
 
+if (($# > 1)); then
+  usage
+fi
 main "$@"
