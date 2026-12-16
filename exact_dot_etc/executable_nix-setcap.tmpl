@@ -459,6 +459,36 @@ function self_test() {
   check 'not installed: nothing wrapped' \
     "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
 
+  dir="${root}/caps-not-a-file-stale"
+  make_caps_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
+  ln --symbolic -- "${dir}/outside" "${dir}/profile/bin/${KEPT_NAME}"
+  run_apply_caps "${dir}"
+  check 'target not a file, stale wrapper: exits 0 with the WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
+      && printf '%s' 'true')"
+  check 'target not a file, stale wrapper: wrapper and stamp removed and logged' \
+    "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
+      && "${output}" == *"removing ${dir}/wrappers/${KEPT_NAME}"*
+      && "${output}" == *"removing ${dir}/wrappers/.${KEPT_NAME}.src"* ]] && printf '%s' 'true')"
+  check 'target not a file, stale wrapper: store files kept' \
+    "$([[ -f "${dir}/outside/store-binary" && -f "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-script-stale"
+  make_caps_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
+  run_apply_caps "${dir}"
+  check 'non-ELF target, stale wrapper: exits 0 with the WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] && printf '%s' 'true')"
+  check 'non-ELF target, stale wrapper: wrapper and stamp removed and logged' \
+    "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
+      && "${output}" == *"removing ${dir}/wrappers/${KEPT_NAME}"*
+      && "${output}" == *"removing ${dir}/wrappers/.${KEPT_NAME}.src"* ]] && printf '%s' 'true')"
+  check 'non-ELF target, stale wrapper: store files kept' \
+    "$([[ -f "${dir}/outside/store-binary" && -f "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+
   dir="${root}/caps-not-a-file"
   make_caps_case "${dir}"
   rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
