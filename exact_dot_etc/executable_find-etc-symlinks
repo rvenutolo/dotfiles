@@ -3,4 +3,9 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-find-symlinks --dir '/etc' ./*
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+
+find-symlinks --dir '/etc' "${SCRIPT_DIR}"/*
