@@ -167,9 +167,13 @@ function repair_hook() {
   fi
   if ! { printf '%s\n' "${rewritten[@]}" > "${tmp_file}" && chmod -- "${mode}" "${tmp_file}" \
     && mv -- "${tmp_file}" "${hook}"; }; then
-    rm --force -- "${tmp_file}"
-    tmp_file=''
     log_warn "${hook}: cannot replace; left unchanged"
+    # A temp file that cannot be removed is reported, never fatal: this
+    # script must not fail an apply over a git hook.
+    if ! rm --force -- "${tmp_file}"; then
+      log_warn "${hook}: cannot remove temp file ${tmp_file}"
+    fi
+    tmp_file=''
     return 0
   fi
   tmp_file=''
