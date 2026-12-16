@@ -71,7 +71,8 @@ function check() {
   fi
 }
 
-# @description Run the built-in test suite in a temp dir against a stub atuin.
+# @description Run the built-in test suite in a temp dir against a stub atuin,
+# and exit.
 # The real atuin is never run: PATH holds only the stub and the tools
 # import_history needs.
 # @set failures Count of failed cases.
@@ -153,9 +154,10 @@ STUB
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
-    return 1
+    exit 1
   fi
   printf '\nall cases passed\n'
+  exit 0
 }
 
 # @description Exit with a usage line unless the arguments are none or exactly
@@ -180,10 +182,7 @@ function validate_args() {
 function main() {
   validate_args "$@"
   if [[ "${1:-}" == '--self-test' ]]; then
-    local rc=0
-    # `|| rc=$?` keeps a failing suite from firing the ERR trap on top of its own report.
-    self_test || rc=$?
-    exit "${rc}"
+    self_test
   fi
   local -r state="${XDG_STATE_HOME:-${HOME}/.local/state}"
   import_history "${state}/bash/history" "${state}/atuin/bash-history-imported"
