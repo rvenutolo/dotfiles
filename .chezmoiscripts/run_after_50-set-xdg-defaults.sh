@@ -130,6 +130,9 @@ function strip_appimage_dirs() {
 function read_var() {
   local -r name="$1"
   (
+    # profile.sh is written for login shells, not for set -u: an unset
+    # variable in it must not abort the apply.
+    set +u
     # shellcheck source=/dev/null
     source "${PROFILE_SH}" > /dev/null 2>&1
     printf '%s\n' "${!name:-}"
