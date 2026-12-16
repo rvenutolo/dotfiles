@@ -573,6 +573,23 @@ FIXTURE
     printf 'FAIL scan_stale_handlers failed on a missing file\n'
     failures=$((failures + 1))
   fi
+  local xdg_dir
+  xdg_dir="$(mktemp --directory)"
+  readonly xdg_dir
+  mkdir --parents -- "${xdg_dir}/config" "${xdg_dir}/home/.config"
+  printf '%s\n' '[Default Applications]' 'text/html=dead.desktop;' > "${xdg_dir}/config/mimeapps.list"
+  stale_output="$(
+    HOME="${xdg_dir}/home"
+    XDG_CONFIG_HOME="${xdg_dir}/config"
+    scan_stale_handlers 2>&1 > /dev/null
+  )"
+  if [[ "${stale_output}" == *'dead.desktop'* ]]; then
+    printf 'ok   mimeapps.list read from XDG_CONFIG_HOME\n'
+  else
+    printf 'FAIL mimeapps.list read from XDG_CONFIG_HOME\n  got: %q\n' "${stale_output}"
+    failures=$((failures + 1))
+  fi
+  rm --recursive --force -- "${xdg_dir:?}"
   rm --force "${fixture}"
   unset -f desktop_exists
 
