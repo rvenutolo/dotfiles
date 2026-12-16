@@ -507,8 +507,8 @@ FIXTURE
   function desktop_exists() { [[ "$1" == 'alive.desktop' ]]; }
   local stale_output
   stale_output="$(scan_stale_handlers "${fixture}" 2>&1 > /dev/null || true)"
-  if [[ "${stale_output}" == *'dead.desktop'* && "${stale_output}" == *'alsodead.desktop'* &&
-    "${stale_output}" != *'alive.desktop'* ]]; then
+  if [[ "${stale_output}" == *'dead.desktop'* && "${stale_output}" == *'alsodead.desktop'*
+    && "${stale_output}" != *'alive.desktop'* ]]; then
     printf 'ok   scan_stale_handlers reports only dead handlers\n'
   else
     printf 'FAIL scan_stale_handlers reports only dead handlers\n  got: %q\n' "${stale_output}"

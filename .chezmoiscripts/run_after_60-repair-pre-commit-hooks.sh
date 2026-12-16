@@ -100,6 +100,16 @@ function fixture_hook() {
     'exec /nix/store/cccccccccccccccccccccccccccccccc-pre-commit-4.7.0/bin/pre-commit "${ARGS[@]}"'
 }
 
+# @description Succeed when a hook still holds a /nix/store/ path outside the
+# inert INSTALL_PYTHON line. The last grep reads all its input: with --quiet it
+# would exit at the first match, the producer could die of SIGPIPE, and under
+# pipefail the pipeline would report the path as absent.
+# @arg $1 hook Path to a hook file.
+function store_path_left() {
+  local -r hook="$1"
+  grep --invert-match "^${INERT_PREFIX}" "${hook}" | grep '/nix/store/' > /dev/null
+}
+
 # @description Record one self-test result.
 # @arg $1 desc Case description.
 # @arg $2 ok "true" if the case passed.
@@ -147,7 +157,11 @@ function self_test() {
   check 'inert INSTALL_PYTHON line kept' \
     "$(grep --quiet '^INSTALL_PYTHON=/nix/store/' "${dir}/pre-commit" && echo true)"
   check 'no other store path left' \
-    "$(grep --invert-match '^INSTALL_PYTHON=' "${dir}/pre-commit" | grep --quiet '/nix/store/' || echo true)"
+    "$(store_path_left "${dir}/pre-commit" || echo true)"
+  # A store path followed by more than a pipe buffer of text: the case where
+  # an early-exiting grep loses the match to SIGPIPE.
+  { printf '/nix/store/ffff-left/bin/bash\n' && seq 1 30000; } > "${root}/large-hook"
+  check 'store path found ahead of a large tail' "$(store_path_left "${root}/large-hook" && echo true)"
   check 'mode kept' "$([[ "$(stat --format='%a' "${dir}/pre-commit")" == '755' ]] && echo true)"
   check 'foreign hook untouched' "$(cmp --quiet "${bak}/pre-push" "${dir}/pre-push" && echo true)"
   check 'sample untouched' "$(cmp --quiet "${bak}/pre-rebase.sample" "${dir}/pre-rebase.sample" && echo true)"

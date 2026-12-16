@@ -248,7 +248,7 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   - A 0-day release age for the externals only (below).
 
   The preset also updates the annotated tool pins in `ci.yaml` (`chezmoi`,
-  `pre-commit`, `shfmt`): a `# renovate:` comment directly above a
+  `pre-commit`): a `# renovate:` comment directly above a
   `<NAME>_VERSION:` line, with an optional `<NAME>_SHA256:` line directly
   under it. With the sha256 line, Renovate bumps both together.
 
@@ -293,13 +293,19 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   repository's 10 GB limit. Gate saves on the ref, never on the event: an
   event gate still saves from a `workflow_dispatch` on a feature branch.
 
-  `chezmoi` and `shfmt` are installed from pinned upstream release binaries,
-  each verified against a `sha256` recorded in the workflow; nothing is piped
-  from an install script into a shell, and nothing is built with `go install`.
-  Renovate updates each version and its sha256 together. Keep the sha256 line
-  directly under its version line: separated, Renovate stops seeing it and the
-  provenance gate fails the PR. `CHEZMOI_VERSION` must stay at or above
-  `.chezmoiversion`.
+  `chezmoi` is installed from a pinned upstream release binary, verified
+  against a `sha256` recorded in the workflow; nothing is piped from an install
+  script into a shell, and nothing is built with `go install`. Renovate updates
+  the version and its sha256 together. Keep the sha256 line directly under its
+  version line: separated, Renovate stops seeing it and the provenance gate
+  fails the PR. `CHEZMOI_VERSION` must stay at or above `.chezmoiversion`.
+
+  `shellcheck` and `shfmt` are pinned once, as `shellcheck-py==` and
+  `shfmt-py==` in the `lint-bash` hook's `additional_dependencies` in
+  `.pre-commit-config.yaml`. pre-commit installs both into the hook's python
+  environment, so local commits and CI lint with the same versions, and
+  Renovate's `pre-commit` manager bumps them. The CI lint job still asserts a
+  system `shellcheck` for actionlint (below).
 - `.chezmoiignore` — paths in source state that should NOT be applied (`README.md`, `TODO`, `age.key.ENCRYPTED`), and `.config/claude`, which a second chezmoi instance owns (see "Claude Config")
 - `.chezmoiremove` — a templated list of target paths chezmoi deletes on apply, without a prompt. It must never list anything under `.config/claude` (see "Claude Config")
 - `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt` / `dnf` / `pacman`
@@ -505,6 +511,12 @@ shfmt --list --indent 2 --case-indent --binary-next-line --space-redirects --dif
 chezmoi execute-template < <script>.tmpl | shellcheck -
 ```
 
+`.dev/lint-bash.sh` does both for every git-tracked file whose first line is a
+bash or POSIX sh shebang, rendering templates first (`just lint` is the
+shortcut). It skips chezmoi `symlink_` sources, and under `CI=true` it skips,
+with a warning, templates that call the `decrypt` template function. It exits 2
+when git fails, a file cannot be read or rendered, or no shell file is found.
+
 ### Sourced bash files are partially exempt
 
 `dot_config/exact_bash/*.bash` are sourced into the shell (`~/.bashrc` → `.config/bash/bashrc.bash`), not executed. Per the rules file's scope section they are exempt from the execution-shaped rules — `set -Eeuo pipefail`, `IFS=$'\n\t'`, the `ERR` trap, `main "$@"`, the file-layout rule, and the executable bit. Applying those would break the interactive shell: `set -e` closes the terminal on any non-zero command, and `IFS` alters word splitting session-wide.
@@ -532,8 +544,12 @@ commit that passes locally passes the lint job.
 The hooks in `.pre-commit-config.yaml`, grouped by what they are for rather
 than by the repo they come from:
 
-- **Shell** — `shellcheck` and `shfmt`, plus `render-lint-sh-tmpl`, which
-  renders `*.sh.tmpl` through chezmoi first because `{{ }}` is not valid bash.
+- **Shell** — `lint-bash` runs `.dev/lint-bash.sh` over the whole repository
+  whenever a text file changes (see Scripts above); it takes no file names, so
+  finding no shell file fails the hook. `check-shebang-scripts-are-executable`
+  requires the executable bit on every file with a shebang, except the sourced
+  files under `dot_config/exact_bash/` and `dot_config/*.sh` and all `*.tmpl`.
+  `no-executable-templates` rejects the executable bit on any `*.tmpl`.
 - **Secrets and hygiene** — `gitleaks`, `end-of-file-fixer`,
   `trailing-whitespace`, `check-added-large-files`, `check-yaml`.
 - **Spelling** — `typos`, whose two settings must not be removed (below).
@@ -552,7 +568,10 @@ than by the repo they come from:
 - **CI plumbing** — `actionlint` and `renovate-config-validator` (see below;
   nothing else validates either file).
 - **Local test suites** — `pin-digest-provenance-test` runs
-  `.dev/check-pin-digest-provenance.test.sh`, and `xdg-defaults-self-test`,
+  `.dev/check-pin-digest-provenance.test.sh`, `check-paths-test` runs
+  `.dev/check-paths.test.sh`, `lint-bash-test` runs `.dev/lint-bash.test.sh`,
+  `check-renovate-digests-test` runs `.dev/check-renovate-digests.test.sh`,
+  and `xdg-defaults-self-test`,
   `pre-commit-hooks-self-test`, `claude-config-apply-self-test`, and
   `atuin-import-self-test` run the `--self-test` tables built into
   `.chezmoiscripts/run_after_50-set-xdg-defaults.sh`,
@@ -640,8 +659,11 @@ Facts worth keeping straight before editing it:
   a repoint. Renovate always writes the dereferenced commit, so only a hand-edit
   can produce it. Loud false positive, not a silent gap.
 - **Exit 2 is not exit 1.** A pin shape it cannot parse, an unresolvable base
-  ref, or an unreadable base file exits 2 (could not run), never 0. A gate that
-  cannot read the base must never report OK.
+  ref, an unreadable base or head file, a side with no scanned file at all, or
+  a head side with no pin exits 2 (could not run), never 0. A gate that cannot read its input must
+  never report OK.
+- **It finds the repo from its own path**, not the working directory, so it
+  scans the whole repo wherever it is run from.
 - Floating-major labels (`# v7`) retarget legitimately, and telling that from a
   repoint needs an upstream reachability probe this offline gate does not do, so
   a moved SHA under one is reported rather than guessed at. Nothing here uses
@@ -656,7 +678,7 @@ Two hooks lint the CI plumbing itself:
 
 - **actionlint** — validates `.github/workflows/*.yaml` (schema, expressions,
   matrix/`needs` wiring) and shellchecks the embedded `run:` scripts, which
-  the `shellcheck` hook above cannot reach because it matches `\.(sh|bash)$`.
+  the `lint-bash` hook cannot reach because it lints whole shell files.
   The embedded-script pass runs **only when `shellcheck` is on `PATH`** —
   actionlint skips it silently and still exits 0 otherwise, so the CI lint job
   asserts `shellcheck --version` before running pre-commit. Keep that step.

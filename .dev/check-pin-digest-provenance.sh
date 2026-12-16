@@ -42,7 +42,12 @@
 # A pin shape this script cannot parse is a pin silently outside its coverage,
 # so unrecognized shapes exit 2 rather than passing as a no-op comparison.
 #
-# Must be run from the repo root. Self-tested by
+# It checks the repo it lives in, found from its own path, so it runs the same
+# from any working directory. A side with no scanned file at all, or a head
+# side with no pin, exits 2: a check with no input has compared nothing.
+#
+# Runs in CI as the `pin-provenance` job, on pull_request events only, and
+# not as a pre-commit hook. The pre-commit hook runs its self-test instead,
 # .dev/check-pin-digest-provenance.test.sh, which drives it through the
 # BASE_DIR_OVERRIDE / HEAD_DIR_OVERRIDE hooks below.
 # @noargs
@@ -52,35 +57,108 @@
 # @exitcode 1 one or more pins were repointed
 # @exitcode 2 operational error, or a pin shape outside this gate's coverage
 
-set -Eeuo pipefail
-IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
-
-# Associative arrays (4.0), mapfile (4.0), and the `local -n` nameref used by
-# index_tuples (4.3) all postdate the bash 3.2 that ships as /bin/bash on
-# macOS. Fail with a readable message rather than a parse error.
-if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3))); then
-  printf 'pin-digest-provenance: bash 4.3+ required (found %s)\n' "${BASH_VERSION}" >&2
+# inherit_errexit needs bash 4.4. Checked before the pragma so an older bash
+# fails with a readable message rather than at the shopt.
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf 'pin-digest-provenance: bash 4.4+ required (found %s)\n' "${BASH_VERSION}" >&2
   exit 2
 fi
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 # Git ref holding the content to diff against. Overridable so CI can point at
 # the PR's own base branch rather than assuming main.
 readonly BASE_REF="${BASE_REF:-origin/main}"
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
+readonly REPO_ROOT
 # Test-only: read the base/head side from a directory instead of a git ref.
 readonly BASE_DIR="${BASE_DIR_OVERRIDE:-}"
-readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-.}"
+readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-${REPO_ROOT}}"
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
+# Names of each side's files in the temp directory: its scanned file list, the
+# content of the file being read, and its pin tuples.
+readonly FILE_LIST_NAME='scanned-files'
+readonly CONTENT_NAME='content'
+readonly TUPLES_NAME='tuples'
+# Bracket-class members spelled out: a range such as `0-9` or `a-z` in a regex
+# can match non-ASCII characters under some UTF-8 locales.
+readonly DIGITS='0123456789'
+readonly HEX="${DIGITS}abcdef"
+readonly LOWER='abcdefghijklmnopqrstuvwxyz'
+readonly UPPER='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+readonly TAB=$'\t'
 
-# @description Print an operational error and exit 2. Deliberately distinct
+# Base-side scanned file list, resolved once and cached so base_files() and
+# base_content() cannot disagree about what "is in base". A file this set says
+# is absent gets a benign empty read; a file it says is present that then fails
+# to read dies loud.
+declare -A base_file_set=()
+declare -i base_file_set_loaded=0
+# Temp directory for command output the gate iterates; removed on exit.
+tmp_dir=''
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level
+# @arg $2 message
+# @stderr the line
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message
+# @stderr the line
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message
+# @stderr the line
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message
+# @stderr the line
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Log an operational error and exit 2. Deliberately distinct
 # from a violation (exit 1): "this gate could not run" and "this gate found a
 # repoint" are different facts and must never collapse to one exit code.
-# @arg $@ message to print
+# @arg $1 message to log
 # @stderr the message
 # @exitcode 2 always
 function die_op() {
-  printf 'pin-digest-provenance: %s\n' "$*" >&2
+  local -r message="$1"
+  log_err "${message}"
   exit 2
+}
+
+# @description Remove the temp directory, if one was made.
+# @noargs
+function remove_tmp_dir() {
+  if [[ -n "${tmp_dir}" ]]; then
+    rm --recursive --force -- "${tmp_dir}"
+  fi
 }
 
 # @description True if a repo-relative path is one this gate scans: a workflow
@@ -120,36 +198,31 @@ function scanned_files_under() {
   fi
 }
 
-# Base-side scanned file list, resolved once and cached so base_files() and
-# base_content() cannot disagree about what "is in base". A file this set says
-# is absent gets a benign empty read; a file it says is present that then fails
-# to read dies loud.
-declare -A BASE_FILE_SET=()
-declare -i BASE_FILE_SET_LOADED=0
-
 # @description Resolve the base-side file list once via a single git ls-tree.
 # An ls-tree failure dies loud rather than yielding an empty list: an empty
 # base list would make every base pin read as "absent", which turns a real
 # repoint into a one-sided key, which passes silently.
 # @noargs
-# @sets BASE_FILE_SET BASE_FILE_SET_LOADED
+# @set base_file_set file paths present on the base side
+# @set base_file_set_loaded 1 once base_file_set is filled
 function load_base_file_list() {
-  ((BASE_FILE_SET_LOADED)) && return 0
-  local tree_output
+  ((base_file_set_loaded)) && return 0
+  local -r tree_file="${tmp_dir}/base-tree"
   local -a tree_paths=()
   local path
-  # Captured before mapfile rather than piped into it: mapfile reading from a
-  # process substitution returns 0 even when the producer died, so a failed
-  # git ls-tree would arrive here as an empty (and therefore "clean") base.
-  tree_output="$(git ls-tree -r --name-only "${BASE_REF}")" \
+  # Written to a file before mapfile rather than piped into it: mapfile reading
+  # from a process substitution returns 0 even when the producer died, so a
+  # failed git ls-tree would arrive here as an empty (and therefore "clean")
+  # base.
+  git -C "${REPO_ROOT}" ls-tree -r --name-only "${BASE_REF}" > "${tree_file}" \
     || die_op "git ls-tree failed for ${BASE_REF}"
-  mapfile -t tree_paths <<< "${tree_output}"
+  mapfile -t tree_paths < "${tree_file}"
   for path in "${tree_paths[@]}"; do
     if is_scanned_file "${path}"; then
-      BASE_FILE_SET["${path}"]=1
+      base_file_set["${path}"]=1
     fi
   done
-  BASE_FILE_SET_LOADED=1
+  base_file_set_loaded=1
 }
 
 # @description Emit the base-side scanned file list. Deliberately independent
@@ -165,7 +238,7 @@ function base_files() {
   fi
   load_base_file_list
   local path
-  for path in "${!BASE_FILE_SET[@]}"; do
+  for path in "${!base_file_set[@]}"; do
     printf '%s\n' "${path}"
   done
 }
@@ -184,14 +257,14 @@ function base_content() {
     if ! content="$(cat -- "${BASE_DIR}/${file}" 2>&1)"; then
       die_op "cannot read ${BASE_DIR}/${file}: ${content}"
     fi
-    printf '%s' "${content}"
-    return 0
+  else
+    load_base_file_list
+    [[ -n "${base_file_set["${file}"]+set}" ]] || return 0
+    if ! content="$(git -C "${REPO_ROOT}" show "${BASE_REF}:${file}" 2>&1)"; then
+      die_op "git show failed for ${BASE_REF}:${file}: ${content}"
+    fi
   fi
-  load_base_file_list
-  [[ -n "${BASE_FILE_SET[${file}]+set}" ]] || return 0
-  if ! content="$(git show "${BASE_REF}:${file}" 2>&1)"; then
-    die_op "git show failed for ${BASE_REF}:${file}: ${content}"
-  fi
+  readonly content
   printf '%s' "${content}"
 }
 
@@ -202,11 +275,14 @@ function base_content() {
 # @stdout one `identity|version|sha` tuple per pin
 function extract_action_pins() {
   local -r file="$1"
+  local -r pin_re="uses:[[:space:]]+([${UPPER}${LOWER}${DIGITS}._/-]+)@([${HEX}${HEX^^}]{40})[[:space:]]*#[[:space:]]*([^[:space:]]+)"
   local line value
   local -i line_num=0
-  while IFS= read -r line; do
+  # The `-n` test keeps an unterminated last line: content read from a file
+  # can lack its final newline, and base content always does.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line_num=$((line_num + 1))
-    if [[ "${line}" =~ uses:[[:space:]]+([A-Za-z0-9._/-]+)@([0-9a-fA-F]{40})[[:space:]]*#[[:space:]]*([^[:space:]]+) ]]; then
+    if [[ "${line}" =~ ${pin_re} ]]; then
       printf '%s|%s|%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[2],,}"
       continue
     fi
@@ -235,9 +311,12 @@ function extract_action_pins() {
 # @stdout one `identity|version|sha` tuple per pin
 function extract_pre_commit_pins() {
   local -r file="$1"
+  local -r rev_re="^[[:space:]]*rev:[[:space:]]+([${HEX}${HEX^^}]{40})[[:space:]]*#[[:space:]]*frozen:[[:space:]]*([^[:space:]]+)"
   local line repo=''
   local -i line_num=0
-  while IFS= read -r line; do
+  # The `-n` test keeps an unterminated last line: content read from a file
+  # can lack its final newline, and base content always does.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line_num=$((line_num + 1))
     if [[ "${line}" =~ ^[[:space:]]*-[[:space:]]+repo:[[:space:]]+([^[:space:]]+) ]]; then
       repo="${BASH_REMATCH[1]}"
@@ -247,7 +326,7 @@ function extract_pre_commit_pins() {
     # (the no-unpinned-precommit-revs hook contains one) is never mistaken for
     # a pin line.
     [[ "${line}" =~ ^[[:space:]]*rev:[[:space:]] ]] || continue
-    if [[ "${line}" =~ ^[[:space:]]*rev:[[:space:]]+([0-9a-fA-F]{40})[[:space:]]*#[[:space:]]*frozen:[[:space:]]*([^[:space:]]+) ]]; then
+    if [[ "${line}" =~ ${rev_re} ]]; then
       [[ -n "${repo}" ]] || die_op "rev: with no enclosing repo: at ${file}:${line_num}"
       printf '%s|%s|%s\n' "${repo}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[1],,}"
       continue
@@ -283,14 +362,19 @@ function extract_tool_pins() {
   local line identity='' version='' version_commented=''
   # Kept in variables because a regex literal holding a quote or `#` cannot be
   # written inline in `[[ =~ ]]`.
-  local -r comment_re='^[[:space:]]*# renovate: datasource=([a-z0-9-]+) depName=([^[:space:]]+)( versioning=[^[:space:]]+)?[ 	]*$'
-  local -r version_re='^[ 	]*[A-Z0-9_]+_VERSION:[ 	]*["'\'']?([^"'\''[:space:]]+)["'\'']?[ 	]*(#.*)?$'
-  local -r sha_re='^[ 	]*[A-Z0-9_]+_SHA256:[ 	]*["'\'']?([0-9a-f]{64})["'\'']?[ 	]*(#.*)?$'
+  local -r comment_re="^[[:space:]]*# renovate: datasource=([${LOWER}${DIGITS}-]+) depName=([^[:space:]]+)( versioning=[^[:space:]]+)?[ ${TAB}]*\$"
+  local -r version_re="^[ ${TAB}]*[${UPPER}${DIGITS}_]+_VERSION:[ ${TAB}]*[\"']?([^\"'[:space:]]+)[\"']?[ ${TAB}]*(#.*)?\$"
+  local -r sha_re="^[ ${TAB}]*[${UPPER}${DIGITS}_]+_SHA256:[ ${TAB}]*[\"']?([${HEX}]{64})[\"']?[ ${TAB}]*(#.*)?\$"
+  local -r sha_shape_re="^[[:space:]]*[${UPPER}${DIGITS}_]+_SHA256:"
+  local -r hidden_sha_msg='comment after the _VERSION value hides the _SHA256 line below it from Renovate'
+  local -r orphan_sha_msg="_SHA256 line not in the preset's shape or not directly after an annotated _VERSION line"
   # 0: no pin open; 1: renovate comment seen, version line expected next;
   # 2: version line seen, an optional sha256 line may follow.
   local -i state=0
   local -i line_num=0
-  while IFS= read -r line; do
+  # The `-n` test keeps an unterminated last line: content read from a file
+  # can lack its final newline, and base content always does.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     line_num=$((line_num + 1))
     if ((state == 1)); then
       state=0
@@ -307,7 +391,7 @@ function extract_tool_pins() {
       state=0
       if [[ -n "${version_commented}" ]]; then
         [[ "${side}" == 'head' ]] \
-          && die_op "comment after the _VERSION value hides the _SHA256 line below it from Renovate at ${file}:$((line_num - 1))"
+          && die_op "${hidden_sha_msg} at ${file}:$((line_num - 1))"
         continue
       fi
       printf '%s|%s|%s\n' "${identity}" "${version}" "${BASH_REMATCH[1]}"
@@ -323,8 +407,8 @@ function extract_tool_pins() {
     if [[ "${line}" =~ ^[[:space:]]*#[[:space:]]*renovate: ]]; then
       die_op "renovate comment not in the preset's shape at ${file}:${line_num}: ${line}"
     fi
-    if [[ "${line}" =~ ^[[:space:]]*[A-Z0-9_]+_SHA256: ]]; then
-      die_op "_SHA256 line not in the preset's shape or not directly after an annotated _VERSION line at ${file}:${line_num}: ${line}"
+    if [[ "${line}" =~ ${sha_shape_re} ]]; then
+      die_op "${orphan_sha_msg} at ${file}:${line_num}: ${line}"
     fi
   done
   if ((state == 1)) && [[ "${side}" == 'head' ]]; then
@@ -347,35 +431,50 @@ function extract_pins() {
     extract_pre_commit_pins "${file}"
   else
     content="$(cat)"
+    readonly content
     extract_action_pins "${file}" <<< "${content}"
     extract_tool_pins "${file}" "${side}" <<< "${content}"
   fi
 }
 
-# @description Emit every pin tuple on one side of the diff.
+# @description Emit every pin tuple on one side of the diff. The side's file
+# list is left in the temp directory, where main counts it for the banner.
 # @arg $1 side to collect: `head` or `base`
 # @stdout one `identity|version|sha` tuple per pin
 function collect_tuples() {
   local -r side="$1"
-  local file_list file content
-  if [[ "${side}" == 'head' ]]; then
-    file_list="$(scanned_files_under "${HEAD_DIR}")"
-  else
-    file_list="$(base_files)"
-  fi
+  local -r file_list="${tmp_dir}/${side}-${FILE_LIST_NAME}"
+  local -r content_file="${tmp_dir}/${side}-${CONTENT_NAME}"
+  local file
+  case "${side}" in
+    head)
+      scanned_files_under "${HEAD_DIR}" > "${file_list}"
+      ;;
+    base)
+      base_files > "${file_list}"
+      ;;
+    *)
+      die_op "unknown side: ${side}"
+      ;;
+  esac
+  [[ -s "${file_list}" ]] || die_op "no scanned files on the ${side} side"
   while IFS= read -r file; do
-    [[ -n "${file}" ]] || continue
-    # Captured on its own line rather than nested inside the extract_pins
-    # here-string: a die_op inside a nested command substitution would exit
-    # only that subshell, and extract_pins would then read empty stdin and
-    # return 0 — turning a loud coverage gap into a silent pass.
-    if [[ "${side}" == 'head' ]]; then
-      content="$(cat -- "${HEAD_DIR}/${file}")"
-    else
-      content="$(base_content "${file}")"
-    fi
-    extract_pins "${file}" "${side}" <<< "${content}"
-  done <<< "${file_list}"
+    # Written to a file rather than captured with a command substitution: a
+    # die_op inside one exits only that subshell, and the ERR trap of each
+    # shell the exit passes through then adds an error line of its own.
+    case "${side}" in
+      head)
+        cat -- "${HEAD_DIR}/${file}" > "${content_file}" || die_op "cannot read ${HEAD_DIR}/${file}"
+        ;;
+      base)
+        base_content "${file}" > "${content_file}"
+        ;;
+      *)
+        die_op "unknown side: ${side}"
+        ;;
+    esac
+    extract_pins "${file}" "${side}" < "${content_file}"
+  done < "${file_list}"
 }
 
 # @description Index a tuple block into an associative array, keyed on
@@ -384,7 +483,7 @@ function collect_tuples() {
 # version label can contain one.
 # @arg $1 name of the associative array to populate
 # @arg $2 newline-joined `identity|version|sha` tuple block
-# @sets the named associative array
+# @set map_ref the associative array named by $1, filled from the tuples
 function index_tuples() {
   local -r map_name="$1"
   local -r tuples="$2"
@@ -412,13 +511,24 @@ function normalize_shas() {
 # @stdout the SHAs joined with commas
 function join_shas() {
   local -r shas="$1"
-  local joined="${shas//$'\n'/,}"
+  local -r joined="${shas//$'\n'/,}"
   printf '%s' "${joined%,}"
 }
 
+# @description Diff the head side's pins against the base side's and report
+# every pin whose SHA moved under an unchanged version label.
+# @noargs
+# @stdout one-line pass banner with the counts scanned
+# @stderr one `FAIL:` line per violation, or an operational error
+# @exitcode 0 no pin moved under an unchanged version label
+# @exitcode 1 one or more pins were repointed
+# @exitcode 2 operational error, or a pin shape outside this gate's coverage
 function main() {
+  trap remove_tmp_dir EXIT
+  tmp_dir="$(mktemp --directory)"
+  readonly tmp_dir
   if [[ -z "${BASE_DIR}" ]]; then
-    git rev-parse --verify --quiet "${BASE_REF}^{commit}" > /dev/null \
+    git -C "${REPO_ROOT}" rev-parse --verify --quiet "${BASE_REF}^{commit}" > /dev/null \
       || die_op "cannot resolve ${BASE_REF} (is it fetched?)"
     # Resolved up front, in the main shell, so a broken checkout surfaces once
     # as its own operational error rather than as a per-file symptom partway
@@ -426,9 +536,17 @@ function main() {
     load_base_file_list
   fi
 
+  # Collected into files, not command substitutions, so a die_op prints its
+  # one ERROR line and no ERR-trap line from the subshell it would exit.
+  collect_tuples 'head' > "${tmp_dir}/head-${TUPLES_NAME}"
+  collect_tuples 'base' > "${tmp_dir}/base-${TUPLES_NAME}"
+  # Base pins may all be in an older shape the extractors skip, but a head
+  # side with no pin means the check compared nothing.
+  [[ -s "${tmp_dir}/head-${TUPLES_NAME}" ]] || die_op 'no pins on the head side'
   local head_tuples base_tuples
-  head_tuples="$(collect_tuples 'head')"
-  base_tuples="$(collect_tuples 'base')"
+  head_tuples="$(< "${tmp_dir}/head-${TUPLES_NAME}")"
+  base_tuples="$(< "${tmp_dir}/base-${TUPLES_NAME}")"
+  readonly head_tuples base_tuples
 
   local -A head_map=()
   local -A base_map=()
@@ -445,27 +563,29 @@ function main() {
   done
 
   local -i violations=0
-  local base_shas head_shas identity version
+  local base_shas head_shas base_joined head_joined identity version
   for key in "${!all_keys[@]}"; do
-    base_shas="$(normalize_shas "${base_map[${key}]:-}")"
-    head_shas="$(normalize_shas "${head_map[${key}]:-}")"
+    base_shas="$(normalize_shas "${base_map["${key}"]:-}")"
+    head_shas="$(normalize_shas "${head_map["${key}"]:-}")"
     # A key present on only one side is a pin (or a version) added or removed,
     # not a repoint. Genuine version bumps ride minimumReleaseAge instead.
     [[ -n "${base_shas}" && -n "${head_shas}" ]] || continue
     [[ "${base_shas}" == "${head_shas}" ]] && continue
     identity="${key%|*}"
     version="${key##*|}"
-    if [[ "${version}" =~ ^v?[0-9]+$ ]]; then
+    base_joined="$(join_shas "${base_shas}")"
+    head_joined="$(join_shas "${head_shas}")"
+    if [[ "${version}" =~ ^v?[${DIGITS}]+$ ]]; then
       # A floating-major label legitimately retargets across patch releases, so
       # a moved SHA under it is not by itself proof of a repoint. Telling the
       # two apart needs an upstream reachability probe, which this offline gate
       # does not do — so it reports the shape rather than guessing. CLAUDE.md
       # requires exact `# vX.Y.Z` labels; pin one and this stops firing.
       printf 'FAIL: floating-major label outside this gate: %s (%s): %s -> %s\n' \
-        "${identity}" "${version}" "$(join_shas "${base_shas}")" "$(join_shas "${head_shas}")" >&2
+        "${identity}" "${version}" "${base_joined}" "${head_joined}" >&2
     else
       printf 'FAIL: pin repointed under unchanged version: %s (%s): %s -> %s\n' \
-        "${identity}" "${version}" "$(join_shas "${base_shas}")" "$(join_shas "${head_shas}")" >&2
+        "${identity}" "${version}" "${base_joined}" "${head_joined}" >&2
     fi
     violations=1
   done
@@ -480,17 +600,13 @@ function main() {
   # The banner reports the work done, not just the verdict: a clean run that
   # scanned nothing and a clean run that scanned everything are the same
   # verdict but very different facts, and only the counts separate them.
-  local file_list
-  file_list="$(scanned_files_under "${HEAD_DIR}")"
+  local -a head_files=()
+  mapfile -t head_files < "${tmp_dir}/head-${FILE_LIST_NAME}"
   local -i pin_count=0
-  local -i file_count=0
   if [[ -n "${head_tuples}" ]]; then
     pin_count="$(printf '%s\n' "${head_tuples}" | wc --lines)"
   fi
-  if [[ -n "${file_list}" ]]; then
-    file_count="$(printf '%s\n' "${file_list}" | wc --lines)"
-  fi
-  printf 'pin digest provenance OK: %d pin(s) across %d file(s)\n' "${pin_count}" "${file_count}"
+  printf 'pin digest provenance OK: %d pin(s) across %d file(s)\n' "${pin_count}" "${#head_files[@]}"
 }
 
 main "$@"
