@@ -59,17 +59,17 @@ readonly SHA_C='a3b3c3d3e3f33333333333333333333333333333'
 readonly SHA256_A='a1b1c1d1e1f1111111111111111111111111111111111111111111111111111a'
 readonly SHA256_B='a2b2c2d2e2f2222222222222222222222222222222222222222222222222222b'
 # Tool-pin fixture lines, each indented two spaces as an env block entry.
-readonly SHFMT_COMMENT='  # renovate: datasource=github-release-attachments depName=mvdan/sh'
+readonly CHEZMOI_COMMENT='  # renovate: datasource=github-release-attachments depName=twpayne/chezmoi'
 readonly PRE_COMMIT_COMMENT='  # renovate: datasource=pypi depName=pre-commit'
-readonly TOOL_VERSION='v3.13.1'
+readonly TOOL_VERSION='v2.74.2'
 readonly PLAIN_ENV_LINE='  FOO: bar'
 # A sha256 line separated from its version line by a comment, which Renovate's
 # regex skips.
 readonly -a ORPHAN_SHA_LINES=(
-  "${SHFMT_COMMENT}"
-  "  SHFMT_VERSION: ${TOOL_VERSION}"
+  "${CHEZMOI_COMMENT}"
+  "  CHEZMOI_VERSION: ${TOOL_VERSION}"
   '  # note'
-  "  SHFMT_SHA256: ${SHA256_A}"
+  "  CHEZMOI_SHA256: ${SHA256_A}"
 )
 # Checker messages the cases expect.
 readonly REPOINT_MSG='pin repointed under unchanged version'
@@ -491,24 +491,24 @@ function write_workflow_env() {
   } > "${root}/${WORKFLOW_PATH}"
 }
 
-# @description Write the workflow file with an annotated shfmt tool pin: the
+# @description Write the workflow file with an annotated chezmoi tool pin: the
 # renovate comment, the version line, and the sha256 line directly after it.
 # @arg $1 tree root
 # @arg $2 version
 # @arg $3 sha256
-function write_shfmt_pin() {
+function write_chezmoi_pin() {
   local -r root="$1"
   local -r version="$2"
   local -r sha="$3"
-  write_workflow_env "${root}" "${SHFMT_COMMENT}" "  SHFMT_VERSION: ${version}" "  SHFMT_SHA256: ${sha}"
+  write_workflow_env "${root}" "${CHEZMOI_COMMENT}" "  CHEZMOI_VERSION: ${version}" "  CHEZMOI_SHA256: ${sha}"
 }
 
 # @description An unchanged tool pin passes and is counted.
 # @noargs
 function case_tool_clean() {
   new_pair 'tool-clean'
-  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
-  write_shfmt_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_A}"
   assert_case 'unchanged tool pin passes' "${EXIT_OK}" "${ONE_PIN} across 1 file(s)" "${pair_base}" "${pair_head}"
 }
 
@@ -517,10 +517,10 @@ function case_tool_clean() {
 # @noargs
 function case_tool_repoint() {
   new_pair 'tool-repoint'
-  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
-  write_shfmt_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_B}"
+  write_chezmoi_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_B}"
   assert_case 'tool sha256 moved under same version fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: github-release-attachments:mvdan/sh (${TOOL_VERSION})" \
+    "${REPOINT_MSG}: github-release-attachments:twpayne/chezmoi (${TOOL_VERSION})" \
     "${pair_base}" "${pair_head}"
 }
 
@@ -528,8 +528,8 @@ function case_tool_repoint() {
 # @noargs
 function case_tool_bump() {
   new_pair 'tool-bump'
-  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
-  write_shfmt_pin "${pair_head}" 'v3.14.1' "${SHA256_B}"
+  write_chezmoi_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_head}" 'v2.75.0' "${SHA256_B}"
   assert_case 'tool version bump passes' "${EXIT_OK}" '' "${pair_base}" "${pair_head}"
 }
 
@@ -548,7 +548,7 @@ function case_tool_version_only() {
 # @noargs
 function case_tool_orphan_sha256_dies() {
   new_pair 'tool-orphan'
-  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
   write_workflow_env "${pair_head}" "${ORPHAN_SHA_LINES[@]}"
   assert_case 'orphan sha256 dies loud' "${EXIT_CANNOT_RUN}" "${WORKFLOW_PATH}" "${pair_base}" "${pair_head}"
 }
@@ -570,7 +570,7 @@ function case_tool_comment_without_version_dies() {
 function case_tool_base_shape_ignored() {
   new_pair 'tool-base-shape'
   write_workflow_env "${pair_base}" "${ORPHAN_SHA_LINES[@]}"
-  write_shfmt_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_A}"
   assert_case 'old-shape base pin is not an error' "${EXIT_OK}" '' "${pair_base}" "${pair_head}"
 }
 
@@ -588,8 +588,8 @@ function case_tool_unannotated_version_ignored() {
 # @noargs
 function case_tool_sha_case_insensitive() {
   new_pair 'tool-sha-case'
-  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A^^}"
-  write_shfmt_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A^^}"
+  write_chezmoi_pin "${pair_head}" "${TOOL_VERSION}" "${SHA256_A}"
   assert_case 'tool sha256 letter case is not a repoint' "${EXIT_OK}" '' "${pair_base}" "${pair_head}"
 }
 
@@ -611,9 +611,9 @@ function assert_tool_shape_dies() {
 # @noargs
 function case_tool_crlf_dies() {
   assert_tool_shape_dies 'tool-crlf' \
-    "${SHFMT_COMMENT}"$'\r' \
-    "  SHFMT_VERSION: ${TOOL_VERSION}"$'\r' \
-    "  SHFMT_SHA256: ${SHA256_A}"$'\r'
+    "${CHEZMOI_COMMENT}"$'\r' \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}"$'\r' \
+    "  CHEZMOI_SHA256: ${SHA256_A}"$'\r'
 }
 
 # @description The preset captures only lowercase hex, so an uppercase sha256
@@ -621,27 +621,27 @@ function case_tool_crlf_dies() {
 # @noargs
 function case_tool_uppercase_sha_dies() {
   assert_tool_shape_dies 'tool-uppercase-sha' \
-    "${SHFMT_COMMENT}" \
-    "  SHFMT_VERSION: ${TOOL_VERSION}" \
-    "  SHFMT_SHA256: ${SHA256_A^^}"
+    "${CHEZMOI_COMMENT}" \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}" \
+    "  CHEZMOI_SHA256: ${SHA256_A^^}"
 }
 
 # @description The preset allows only an optional `versioning=` after depName.
 # @noargs
 function case_tool_extra_token_dies() {
   assert_tool_shape_dies 'tool-extra-token' \
-    "${SHFMT_COMMENT}"' extractVersion=^v(.*)$' \
-    "  SHFMT_VERSION: ${TOOL_VERSION}" \
-    "  SHFMT_SHA256: ${SHA256_A}"
+    "${CHEZMOI_COMMENT}"' extractVersion=^v(.*)$' \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}" \
+    "  CHEZMOI_SHA256: ${SHA256_A}"
 }
 
 # @description The preset separates the comment's fields with single spaces.
 # @noargs
 function case_tool_tab_separator_dies() {
   assert_tool_shape_dies 'tool-tab-separator' \
-    '  # renovate:'$'\t''datasource=github-release-attachments depName=mvdan/sh' \
-    "  SHFMT_VERSION: ${TOOL_VERSION}" \
-    "  SHFMT_SHA256: ${SHA256_A}"
+    '  # renovate:'$'\t''datasource=github-release-attachments depName=twpayne/chezmoi' \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}" \
+    "  CHEZMOI_SHA256: ${SHA256_A}"
 }
 
 # @description The preset still captures the digest when a comment follows the
@@ -650,9 +650,9 @@ function case_tool_tab_separator_dies() {
 function case_tool_sha_trailing_comment_accepted() {
   new_pair 'tool-sha-comment'
   local -ra pin=(
-    "${SHFMT_COMMENT}"
-    "  SHFMT_VERSION: ${TOOL_VERSION}"
-    "  SHFMT_SHA256: ${SHA256_A}  # linux amd64"
+    "${CHEZMOI_COMMENT}"
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}"
+    "  CHEZMOI_SHA256: ${SHA256_A}  # linux amd64"
   )
   write_workflow_env "${pair_base}" "${pin[@]}"
   write_workflow_env "${pair_head}" "${pin[@]}"
@@ -665,13 +665,13 @@ function case_tool_sha_trailing_comment_accepted() {
 function case_tool_sha_trailing_comment_repoint() {
   new_pair 'tool-sha-comment-repoint'
   write_workflow_env "${pair_base}" \
-    "${SHFMT_COMMENT}" \
-    "  SHFMT_VERSION: ${TOOL_VERSION}" \
-    "  SHFMT_SHA256: ${SHA256_A}  # x"
+    "${CHEZMOI_COMMENT}" \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}" \
+    "  CHEZMOI_SHA256: ${SHA256_A}  # x"
   write_workflow_env "${pair_head}" \
-    "${SHFMT_COMMENT}" \
-    "  SHFMT_VERSION: ${TOOL_VERSION}" \
-    "  SHFMT_SHA256: ${SHA256_B}  # x"
+    "${CHEZMOI_COMMENT}" \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}" \
+    "  CHEZMOI_SHA256: ${SHA256_B}  # x"
   assert_case 'commented sha256 repoint fails' "${EXIT_REPOINT}" "${REPOINT_MSG}" "${pair_base}" "${pair_head}"
 }
 
@@ -680,9 +680,9 @@ function case_tool_sha_trailing_comment_repoint() {
 # @noargs
 function case_tool_version_comment_with_sha_dies() {
   assert_tool_shape_dies 'tool-version-comment-sha' \
-    "${SHFMT_COMMENT}" \
-    "  SHFMT_VERSION: ${TOOL_VERSION}  # note" \
-    "  SHFMT_SHA256: ${SHA256_A}"
+    "${CHEZMOI_COMMENT}" \
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}  # note" \
+    "  CHEZMOI_SHA256: ${SHA256_A}"
 }
 
 # @description With no sha256 below it, a commented version line is fine.
@@ -701,9 +701,9 @@ function case_tool_version_comment_without_sha_accepted() {
 function case_tool_versioning_accepted() {
   new_pair 'tool-versioning'
   local -ra pin=(
-    "${SHFMT_COMMENT} versioning=semver"
-    "  SHFMT_VERSION: ${TOOL_VERSION}"
-    "  SHFMT_SHA256: ${SHA256_A}"
+    "${CHEZMOI_COMMENT} versioning=semver"
+    "  CHEZMOI_VERSION: ${TOOL_VERSION}"
+    "  CHEZMOI_SHA256: ${SHA256_A}"
   )
   write_workflow_env "${pair_base}" "${pin[@]}"
   write_workflow_env "${pair_head}" "${pin[@]}"
@@ -881,12 +881,12 @@ function case_head_unterminated_uses_repoint() {
 # @noargs
 function case_head_unterminated_tool_repoint() {
   new_pair 'head-unterminated-tool'
-  write_shfmt_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
+  write_chezmoi_pin "${pair_base}" "${TOOL_VERSION}" "${SHA256_A}"
   mkdir --parents -- "${pair_head}/${WORKFLOW_DIR}"
-  printf 'env:\n%s\n  SHFMT_VERSION: %s\n  SHFMT_SHA256: %s' "${SHFMT_COMMENT}" "${TOOL_VERSION}" "${SHA256_B}" \
+  printf 'env:\n%s\n  CHEZMOI_VERSION: %s\n  CHEZMOI_SHA256: %s' "${CHEZMOI_COMMENT}" "${TOOL_VERSION}" "${SHA256_B}" \
     > "${pair_head}/${WORKFLOW_PATH}"
   assert_case 'unterminated head tool pin repoint fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: github-release-attachments:mvdan/sh (${TOOL_VERSION})" "${pair_base}" "${pair_head}"
+    "${REPOINT_MSG}: github-release-attachments:twpayne/chezmoi (${TOOL_VERSION})" "${pair_base}" "${pair_head}"
 }
 
 # @description Make a fixture file unreadable, failing the case outright when
