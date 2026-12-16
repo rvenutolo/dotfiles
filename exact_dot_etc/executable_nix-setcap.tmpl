@@ -152,14 +152,21 @@ function list_entries() {
 #   PATH, so a stale capped copy would keep running in place of the tool.
 #   Subdirectories are left alone: this script never creates one, and one cannot
 #   shadow a command. A symlink is removed as a link; its target is untouched.
+#   When the profile bin dir itself is missing, which targets are installed
+#   cannot be told, so nothing is pruned.
 # @arg $1 wrapper_dir directory holding the capped copies and their stamps
 # @arg $2 profile_bin the nix profile's bin directory
 # @arg $@ names binary names of the targets to keep, after the first two
-# @stderr one INFO line per removed entry
+# @stderr one INFO line per removed entry, or one WARN line when the profile
+#   bin dir is missing
 function prune_wrappers() {
   local -r wrapper_dir="$1"
   local -r profile_bin="$2"
   shift 2
+  if [[ ! -d "${profile_bin}" ]]; then
+    log_warn "${profile_bin} is not a directory; pruning nothing"
+    return 0
+  fi
   list_entries "${wrapper_dir}"
   local -ra paths=("${listed_entries[@]}")
   local path entry name
