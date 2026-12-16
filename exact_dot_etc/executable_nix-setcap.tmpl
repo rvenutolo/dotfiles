@@ -503,7 +503,8 @@ function self_test() {
   printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
   run_apply_caps "${dir}"
   check 'non-ELF target, stale wrapper: exits 0 with the WARN skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] && printf '%s' 'true')"
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
+      && printf '%s' 'true')"
   check 'non-ELF target, stale wrapper: wrapper and stamp removed and logged' \
     "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
       && "${output}" == *"removing ${dir}/wrappers/${KEPT_NAME}"*
@@ -527,7 +528,8 @@ function self_test() {
   printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
   run_apply_caps "${dir}"
   check 'non-ELF target: exits 0 with a WARN skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] && printf '%s' 'true')"
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
+      && printf '%s' 'true')"
   check 'non-ELF target: nothing wrapped' \
     "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
 

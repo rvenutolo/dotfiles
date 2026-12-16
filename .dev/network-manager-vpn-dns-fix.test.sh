@@ -186,8 +186,9 @@ function run_script() {
     path="${tmp_root}/bin:${path}"
   fi
   status=0
-  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" "STUB_FAILED_READS=${stub_failed_reads}" \
-    "${BASH}" "${script}" "${args[@]}" < /dev/null > /dev/null 2> "${dir}/stderr" || status=$?
+  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" \
+    "STUB_FAILED_READS=${stub_failed_reads}" "${BASH}" "${script}" "${args[@]}" \
+    < /dev/null > /dev/null 2> "${dir}/stderr" || status=$?
   err="$(< "${dir}/stderr")"
   writes="$(< "${dir}/writes")"
   reads="$(< "${dir}/reads")"
@@ -327,7 +328,8 @@ STUB
 
   run_script "${script}" 'true' -- "${pushed}"
   report "no arguments: exit ${EXIT_USAGE} with one usage line naming the script" \
-    "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *"ERROR usage: ${script##*/} <interface> <action>"* && "${err}" != *$'\n'*
+    "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *"ERROR usage: ${script##*/} <interface> <action>"*
+      && "${err}" != *$'\n'*
       && "${reads}" -eq 0 ]] && printf '%s' 'true')" "status=${status} reads=${reads} err=${err}"
   run_script "${script}" 'true' "${INTERFACE}" -- "${pushed}"
   report "interface only: exit ${EXIT_USAGE} with one usage line" \
