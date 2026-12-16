@@ -540,8 +540,8 @@ function self_test() {
       && [[ "$(stat --format='%a' -- "${dir}/wrappers/${KEPT_NAME}")" == "${WRAPPER_MODE}" ]] && printf '%s' 'true')"
   check 'new wrapper: stamp records the store path' \
     "$([[ "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
-  check 'new wrapper: stamp is world-readable, mode 644' \
-    "$([[ "$(stat --format='%a' -- "${dir}/wrappers/.${KEPT_NAME}.src")" == '644' ]] && printf '%s' 'true')"
+  check "new wrapper: stamp mode ${STAMP_MODE}" \
+    "$([[ "$(stat --format='%a' -- "${dir}/wrappers/.${KEPT_NAME}.src")" == "${STAMP_MODE}" ]] && printf '%s' 'true')"
   check 'new wrapper: setcap applies the caps inside the wrapper dir' \
     "$([[ "$(< "${STUB_SETCAP_LOG}")" == "${TEST_CAPS} ${dir}/wrappers/"* ]] && printf '%s' 'true')"
   check 'new wrapper: nothing else left in the wrapper dir' \
@@ -582,6 +582,18 @@ function self_test() {
     "$([[ "$(< "${dir}/wrappers/${KEPT_NAME}")" == 'capped copy'
       && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
   check 'setcap fails: no temp file left' "$([[ "$(entry_count "${dir}/wrappers")" -eq 2 ]] && printf '%s' 'true')"
+
+  dir="${root}/list-entries"
+  make_case "${dir}"
+  # Called directly: shell options set in capture's job would not reach here.
+  list_entries "${dir}/wrappers"
+  check 'list_entries: dotglob and nullglob left off' \
+    "$(! shopt -q dotglob && ! shopt -q nullglob && printf '%s' 'true')"
+  shopt -s dotglob nullglob
+  list_entries "${dir}/wrappers"
+  check 'list_entries: dotglob and nullglob left on' \
+    "$(shopt -q dotglob && shopt -q nullglob && printf '%s' 'true')"
+  shopt -u dotglob nullglob
 
   # argument validation (exit happens in capture's background subshell)
   capture validate_args
