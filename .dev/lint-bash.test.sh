@@ -86,9 +86,9 @@ function write_stubs() {
 set -Eeuo pipefail
 last="\${!#}"
 if [[ -f "\${last}" ]]; then
-  content="\$(< "\${last}")"
+  content="\$(tr --delete '\\000' < "\${last}")"
 else
-  content="\$(cat)"
+  content="\$(tr --delete '\\000')"
 fi
 id="\$(sed --quiet 's/^# ID: //p' <<< "\${content}")"
 if [[ "\${content}" == *'${RENDER_MARKER}'* ]]; then
@@ -145,14 +145,33 @@ function add_fixture() {
   git -C "${REPO}" add -- "${path}"
 }
 
-# @description Run REPO's linter from REPO with the stubs first on PATH and CI
-# unset, capturing the stub log, stderr and exit status into LINTED, ERR and
-# STATUS.
-# @arg $@ arguments for the linter
+# @description Write a fixture file from a printf format, for content a bash
+# string cannot hold (NUL bytes), and stage it.
+# @arg $1 path path relative to REPO
+# @arg $2 format printf format producing the content
+function add_raw_fixture() {
+  local -r path="$1"
+  local -r format="$2"
+  mkdir --parents -- "$(dirname -- "${REPO}/${path}")"
+  # shellcheck disable=SC2059 # the format is the fixture content
+  printf "${format}" > "${REPO}/${path}"
+  git -C "${REPO}" add -- "${path}"
+}
+
+# @description Run REPO's linter from REPO with the stubs first on PATH,
+# capturing the stub log, stderr and exit status into LINTED, ERR and STATUS.
+# @arg $1 ci value for CI; '-' leaves it unset
+# @arg $@ arguments for the linter, after the first
 function run_lint() {
+  local -r ci="$1"
+  shift
+  local -a env_args=("PATH=${TMP_ROOT}/bin:${PATH}")
+  if [[ "${ci}" != '-' ]]; then
+    env_args+=("CI=${ci}")
+  fi
   : > "${TMP_ROOT}/linted"
   STATUS=0
-  (cd -- "${REPO}" && env --unset=CI "PATH=${TMP_ROOT}/bin:${PATH}" .dev/lint-bash.sh "$@") \
+  (cd -- "${REPO}" && env --unset=CI "${env_args[@]}" .dev/lint-bash.sh "$@") \
     > /dev/null 2> "${TMP_ROOT}/stderr" || STATUS=$?
   LINTED="$(< "${TMP_ROOT}/linted")"
   ERR="$(< "${TMP_ROOT}/stderr")"
@@ -210,13 +229,13 @@ function main() {
   new_repo extensionless init
   add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'
   add_fixture 'bin/other' $'#!/bin/bash\n# ID: other'
-  run_lint
+  run_lint '-'
   expect 'extensionless bash file is linted' "${EXIT_OK}" \
     $'shellcheck tool\nshfmt tool\nshellcheck other\nshfmt other' ''
 
   new_repo template init
   add_fixture 'run_onchange_setup.tmpl' $'{{- /* comment */ -}}\n'"${BASH_SHEBANG}"$'\n# ID: setup'
-  run_lint
+  run_lint '-'
   expect 'tmpl without .sh is rendered and linted' "${EXIT_OK}" \
     $'shellcheck setup rendered\nshfmt setup rendered' ''
   if [[ "${ERR}" != *"${RENDER_NOISE}"* ]]; then
@@ -225,11 +244,29 @@ function main() {
     report 'stderr of a successful render is not shown' 1 "err=${ERR}"
   fi
 
+  new_repo template-not-shell init
+  add_fixture 'config.toml.tmpl' $'[section]\n# example: #!/usr/bin/env bash\n# ID: config\n'"${FAIL_MARKER}"
+  add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'
+  run_lint '-'
+  expect 'tmpl mentioning a shebang but rendering to non-shell skipped' "${EXIT_OK}" \
+    $'shellcheck tool\nshfmt tool' 'config'
+
+  new_repo binary init
+  add_raw_fixture 'blob.bin' '\211BIN\000\000\001\n# ID: blob\n'
+  add_raw_fixture 'bin/nul' '#!/usr/bin/env bash\n# ID: nul-script\n\000\n'
+  run_lint '-'
+  expect 'binary file skipped' "${EXIT_OK}" $'shellcheck nul-script\nshfmt nul-script' 'blob'
+  if [[ "${ERR}" != *'null byte'* ]]; then
+    report 'NUL bytes read without a warning' 0 ''
+  else
+    report 'NUL bytes read without a warning' 1 "err=${ERR}"
+  fi
+
   new_repo symlink init
   add_fixture 'symlink_dot_link' "${BASH_SHEBANG}"$'\n# ID: link\n'"${FAIL_MARKER}"
   add_fixture 'symlink_dot_link.tmpl' "${BASH_SHEBANG}"$'\n# ID: link-tmpl\n'"${FAIL_MARKER}"
   add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'
-  run_lint
+  run_lint '-'
   expect 'symlink_ source skipped' "${EXIT_OK}" $'shellcheck tool\nshfmt tool' 'link'
 
   new_repo non-bash init
@@ -237,7 +274,7 @@ function main() {
   add_fixture 'config.sh' $'# ID: no-shebang\n'"${FAIL_MARKER}"
   add_fixture 'script.py' $'#!/usr/bin/env python3\n# ID: python\n'"${FAIL_MARKER}"
   add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'
-  run_lint
+  run_lint '-'
   expect 'non-bash text file skipped' "${EXIT_OK}" $'shellcheck tool\nshfmt tool' 'notes'
   expect 'sh file without a shebang skipped' "${EXIT_OK}" '' 'no-shebang'
   expect 'python script skipped' "${EXIT_OK}" '' 'python'
@@ -245,23 +282,23 @@ function main() {
   new_repo posix init
   add_fixture 'path-helpers.sh' $'#!/usr/bin/env sh\n# ID: posix'
   add_fixture 'profile.sh.tmpl' $'#!/bin/sh\n# ID: posix-tmpl'
-  run_lint
+  run_lint '-'
   expect 'POSIX sh files are linted too' "${EXIT_OK}" \
     $'shellcheck posix\nshfmt posix\nshellcheck posix-tmpl rendered\nshfmt posix-tmpl rendered' ''
 
   new_repo not-git plain
-  run_lint
+  run_lint '-'
   expect 'git failure exits 2' "${EXIT_CANNOT_RUN}" '' ''
 
   new_repo no-bash init
   add_fixture 'notes.txt' '# ID: notes'
-  run_lint
+  run_lint '-'
   expect 'no bash files exits 2' "${EXIT_CANNOT_RUN}" '' ''
 
   new_repo lint-fail init
   add_fixture 'a-bad.sh' "${BASH_SHEBANG}"$'\n# ID: bad\n'"${FAIL_MARKER}"
   add_fixture 'b-good.sh' "${BASH_SHEBANG}"$'\n# ID: good'
-  run_lint
+  run_lint '-'
   expect 'lint failure exits 1' "${EXIT_LINT_FAILED}" $'shellcheck bad\nshellcheck good\nshfmt good' ''
   if [[ "${ERR}" == *'a-bad.sh'* ]]; then
     report 'lint failure names the file' 0 ''
@@ -271,23 +308,25 @@ function main() {
 
   new_repo render-fail init
   add_fixture 'run_once_x.tmpl' "${BASH_SHEBANG}"$'\n# ID: x\nRENDER_BREAKS'
-  run_lint
+  run_lint '-'
   expect 'template render failure exits 2' "${EXIT_CANNOT_RUN}" '' ''
   if [[ "${ERR}" == *"${RENDER_ERROR}"* && "${ERR}" == *'run_once_x.tmpl'* ]]; then
     report 'render failure shows chezmoi stderr and names the file' 0 ''
   else
     report 'render failure shows chezmoi stderr and names the file' 1 "err=${ERR}"
   fi
+  run_lint '-' 'run_once_x.tmpl'
+  expect 'args: template render failure exits 2' "${EXIT_CANNOT_RUN}" '' ''
 
   new_repo args init
   add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'
   add_fixture 'bin/untouched' "${BASH_SHEBANG}"$'\n# ID: untouched'
   add_fixture 'notes.txt' $'# ID: notes\n'"${FAIL_MARKER}"
-  run_lint 'bin/tool' 'notes.txt'
+  run_lint '-' 'bin/tool' 'notes.txt'
   expect 'args: only the given bash files are linted' "${EXIT_OK}" $'shellcheck tool\nshfmt tool' 'untouched'
-  run_lint 'notes.txt'
+  run_lint '-' 'notes.txt'
   expect 'args: no bash file among them exits 0' "${EXIT_OK}" '' 'notes'
-  run_lint 'missing-file'
+  run_lint '-' 'missing-file'
   expect 'args: unreadable file exits 2' "${EXIT_CANNOT_RUN}" '' ''
 
   new_repo ci init
@@ -295,12 +334,7 @@ function main() {
     "${BASH_SHEBANG}"$'\n{{ include ".x.age" | decrypt }}\n# ID: secret\n'"${FAIL_MARKER}"
   add_fixture 'run_once_keys.tmpl' "${BASH_SHEBANG}"$'\nage --decrypt --output key\n# ID: keys'
   add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'
-  : > "${TMP_ROOT}/linted"
-  STATUS=0
-  (cd -- "${REPO}" && env CI=true "PATH=${TMP_ROOT}/bin:${PATH}" .dev/lint-bash.sh) \
-    > /dev/null 2> "${TMP_ROOT}/stderr" || STATUS=$?
-  LINTED="$(< "${TMP_ROOT}/linted")"
-  ERR="$(< "${TMP_ROOT}/stderr")"
+  run_lint true
   expect 'CI: decrypting template skipped' "${EXIT_OK}" $'shellcheck tool\nshfmt tool' 'secret'
   expect 'CI: template whose script runs age --decrypt still linted' "${EXIT_OK}" \
     $'shellcheck keys rendered\nshfmt keys rendered' ''
