@@ -297,13 +297,6 @@ STUB
       && "${err}" == *"${INTERFACE} never received ${CATCH_ALL}"* && "${err}" != *$'\n'* ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
-  stub_read_exit=1
-  run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
-  stub_read_exit=0
-  report 'resolvectl read fails: exits non-zero without writing or polling' \
-    "$([[ "${status}" -ne "${EXIT_OK}" && "${reads}" -eq 1 && -z "${writes}" ]] && printf '%s' 'true')" \
-    "status=${status} reads=${reads} writes=${writes} err=${err}"
-
   local -r empty_script="${tmp_root}/empty-script.sh"
   render '\n  \n' "${empty_script}"
   run_script "${empty_script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"

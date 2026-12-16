@@ -43,6 +43,8 @@ readonly EXIT_USAGE=2
 
 # Set once main makes its temp directory; the EXIT trap removes it.
 tmp_dir=''
+# Set by read_domains: "true" when its resolvectl call failed.
+read_failed='false'
 
 # @description Write one timestamped, levelled line to stderr.
 # @arg $1 level Severity label (INFO, WARN, ERROR).
@@ -95,15 +97,22 @@ function cleanup() {
 #   silently drop every domain past the wrap. Fold the output back into a single
 #   line first, then strip the "Link N (tun0): " header. This can never leak the
 #   header in as a bogus domain, and an empty list yields zero domains.
-#   A resolvectl failure fails the function.
+#   A failed resolvectl call yields zero domains and sets read_failed, so the
+#   caller can retry it; its stderr is kept in the temp dir's resolvectl.err.
 # @noargs
-# @stdout One routing domain per line.
+# @set read_failed "true" when resolvectl failed, "false" otherwise.
+# Writes one routing domain per line to the temp dir's domains file.
 function read_domains() {
-  resolvectl domain "${VPN_INTERFACE}" \
-    | tr '\n' ' ' \
+  if ! resolvectl domain "${VPN_INTERFACE}" > "${tmp_dir}/listing" 2> "${tmp_dir}/resolvectl.err"; then
+    read_failed='true'
+    : > "${tmp_dir}/domains"
+    return 0
+  fi
+  read_failed='false'
+  tr '\n' ' ' < "${tmp_dir}/listing" \
     | sed --regexp-extended "s/^Link [${DIGITS}]+ \\([^)]*\\): //" \
     | tr ' ' '\n' \
-    | { grep --invert-match '^$' || true; } # an empty domain list is not an error
+    | { grep --invert-match '^$' || true; } > "${tmp_dir}/domains" # an empty domain list is not an error
 }
 
 # @description Succeed when the first argument equals any of the remaining ones.
@@ -157,9 +166,9 @@ function main() {
   local domain
 
   # Idempotent: already rewritten (no catch-all, every work domain present).
-  read_domains > "${tmp_dir}/domains"
+  read_domains
   mapfile -t domains < "${tmp_dir}/domains"
-  if ! contains "${CATCH_ALL}" "${domains[@]}"; then
+  if [[ "${read_failed}" == 'false' ]] && ! contains "${CATCH_ALL}" "${domains[@]}"; then
     local missing=0
     for domain in "${WORK_DOMAINS[@]}"; do
       if ! contains "${domain}" "${domains[@]}"; then
@@ -173,16 +182,24 @@ function main() {
 
   # Race guard: the AWS --up script sets tun0 domains asynchronously. Wait for
   # its catch-all so the read-modify-write below can never lose pushed domains.
+  # A failed read is retried the same way.
   local attempt=1
-  while ! contains "${CATCH_ALL}" "${domains[@]}"; do
+  while [[ "${read_failed}" == 'true' ]] || ! contains "${CATCH_ALL}" "${domains[@]}"; do
     if ((attempt >= MAX_ATTEMPTS)); then
+      if [[ "${read_failed}" == 'true' ]]; then
+        local read_error
+        read_error="$(< "${tmp_dir}/resolvectl.err")"
+        readonly read_error
+        log_err "resolvectl domain ${VPN_INTERFACE} failed ${MAX_ATTEMPTS} times: ${read_error//$'\n'/ }"
+        exit 1
+      fi
       # Fail-safe: never write a list built from a push we did not see.
       log_warn "${VPN_INTERFACE} never received ${CATCH_ALL}; leaving its DNS domains unchanged"
       exit 0
     fi
     sleep "${POLL_INTERVAL_SECONDS}"
     attempt=$((attempt + 1))
-    read_domains > "${tmp_dir}/domains"
+    read_domains
     mapfile -t domains < "${tmp_dir}/domains"
   done
 
