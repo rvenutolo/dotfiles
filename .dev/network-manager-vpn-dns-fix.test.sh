@@ -301,6 +301,14 @@ printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
     "$([[ "${status}" -ne "${EXIT_OK}" && "${reads}" -eq 1 && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
+  local -r empty_script="${tmp_root}/empty-script.sh"
+  render '\n  \n' "${empty_script}"
+  run_script "${empty_script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
+  report 'no work domains rendered: exits 1 with one ERROR line, DNS untouched' \
+    "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR '*'no work routing domains'*
+      && "${err}" != *$'\n'* && "${reads}" -eq 0 && -z "${writes}" ]] && printf '%s' 'true')" \
+    "status=${status} reads=${reads} writes=${writes} err=${err}"
+
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed > 0)); then
     exit 1
