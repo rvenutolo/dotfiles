@@ -271,6 +271,12 @@ repos:
         language: system
         files: ^(\.dev/install-packages\.test\.sh|\.chezmoiscripts/run_onchange_before_00-install-packages\.sh\.tmpl)$
         pass_filenames: false
+      - id: ssh-add-unlock-test
+        name: ssh-add-unlock test suite
+        entry: .dev/ssh-add-unlock.test.sh
+        language: system
+        files: ^(\.dev/ssh-add-unlock\.test\.sh|dot_local/bin/executable_ssh-add-unlock)$
+        pass_filenames: false
       - id: validate-env-test
         name: validate-env test suite
         entry: .dev/validate-env.test.sh
