@@ -225,13 +225,13 @@ repos:
         pass_filenames: false
       - id: claude-config-apply-self-test
         name: claude-config apply self-test
-        entry: bash -c 'chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < .chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl | bash -s -- --self-test'
+        entry: bash -c 'set -o pipefail; chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < .chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl | bash -s -- --self-test'
         language: system
         files: ^\.chezmoiscripts/run_after_70-apply-claude-config\.sh\.tmpl$
         pass_filenames: false
       - id: nix-setcap-self-test
         name: nix-setcap self-test
-        entry: bash -c 'chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < exact_dot_etc/executable_nix-setcap.tmpl | bash -s -- --self-test'
+        entry: bash -c 'set -o pipefail; chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < exact_dot_etc/executable_nix-setcap.tmpl | bash -s -- --self-test'
         language: system
         files: ^exact_dot_etc/executable_nix-setcap\.tmpl$
         pass_filenames: false
