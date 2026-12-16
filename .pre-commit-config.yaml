@@ -253,6 +253,12 @@ repos:
         language: system
         files: ^(\.dev/chezmoi-claude\.test\.sh|dot_local/bin/executable_chezmoi-claude)$
         pass_filenames: false
+      - id: find-etc-symlinks-test
+        name: find-etc-symlinks test suite
+        entry: .dev/find-etc-symlinks.test.sh
+        language: system
+        files: ^(\.dev/find-etc-symlinks\.test\.sh|exact_dot_etc/executable_find-etc-symlinks)$
+        pass_filenames: false
       - id: get-keys-test
         name: get-keys test suite
         entry: .dev/get-keys.test.sh

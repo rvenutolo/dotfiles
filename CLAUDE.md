@@ -590,7 +590,9 @@ than by the repo they come from:
   runs `.dev/validate-env.test.sh`, which renders the distro-flag check with
   overridden flags against a fixture os-release. `nix-setcap-self-test` runs
   the `--self-test` table built into `exact_dot_etc/executable_nix-setcap.tmpl`,
-  rendered first like the Claude config script. These are the
+  rendered first like the Claude config script. `find-etc-symlinks-test` runs
+  `.dev/find-etc-symlinks.test.sh`, which runs a copy of `find-etc-symlinks`
+  from another directory against a stub `find-symlinks`. These are the
   repo's own tests, not third-party linters; a change to any of these scripts
   that breaks its suite fails the commit.
 
