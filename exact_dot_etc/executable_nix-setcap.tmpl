@@ -3,12 +3,16 @@
 # Apply Linux capabilities to nix-installed network tools WITHOUT mutating the
 # nix store. For each target, copy the resolved store binary into a non-store
 # wrapper dir, then setcap the COPY. The wrapper dir is prepended to PATH so the
-# capped copy shadows the store binary. Runs as root from a systemd system path
-# unit watching the nix profile; no sudo required.
+# capped copy shadows the store binary. Wrappers of tools no longer listed or
+# installed are removed. Runs as root from a systemd system path unit watching
+# the nix profile; no sudo required.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+# prune_wrappers lists the wrapper dir with a glob, which must see its dot-named
+# stamps and expand to nothing in an empty dir.
+shopt -s dotglob nullglob
 
 # Format: "<binary-name-in-PATH> <caps-string>"
 readonly TARGETS=(
@@ -29,6 +33,55 @@ function log() {
 function log_info() { log INFO "$*"; }
 function log_warn() { log WARN "$*"; }
 function log_err() { log ERROR "$*"; }
+
+# @description Succeed when the first argument equals any of the remaining ones.
+# @arg $1 needle value to look for
+# @arg $@ haystack values to search, after the first
+function contains() {
+  local -r needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    if [[ "${item}" == "${needle}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# @description Remove every wrapper dir entry that does not belong to a listed
+#   target whose profile link still resolves: the wrapper and stamp of a tool
+#   dropped from TARGETS or from the nix profile, and anything else left there,
+#   such as a temp file from an interrupted run. The wrapper dir is prepended to
+#   PATH, so a stale capped copy would keep running in place of the tool.
+#   Subdirectories are left alone: this script never creates one, and one cannot
+#   shadow a command. A symlink is removed as a link; its target is untouched.
+# @arg $1 wrapper_dir directory holding the capped copies and their stamps
+# @arg $2 profile_bin the nix profile's bin directory
+# @arg $@ names binary names of the targets to keep, after the first two
+# @stderr one INFO line per removed entry
+function prune_wrappers() {
+  local -r wrapper_dir="$1"
+  local -r profile_bin="$2"
+  shift 2
+  local path entry name
+  for path in "${wrapper_dir:?}"/*; do
+    if [[ -d "${path}" && ! -L "${path}" ]]; then
+      continue
+    fi
+    entry="${path##*/}"
+    name="${entry}"
+    if [[ "${entry}" == .*.src ]]; then
+      name="${entry#.}"
+      name="${name%.src}"
+    fi
+    if contains "${name}" "$@" && [[ -e "${profile_bin}/${name}" ]]; then
+      continue
+    fi
+    log_info "pruning ${path}"
+    rm --force -- "${path}"
+  done
+}
 
 # @description Copy one target's resolved store binary into the wrapper dir and
 #   setcap the copy. Skips missing tools, non-ELF targets (caps are ignored on
@@ -79,7 +132,8 @@ function apply_caps() {
   printf '%s\n' "${target}" > "${stamp}"
 }
 
-# @description Ensure tools + wrapper dir exist, then wrap every target.
+# @description Ensure tools + wrapper dir exist, prune stale entries, then wrap
+#   every target.
 # @noargs
 function main() {
   if [[ ! -x "${SETCAP}" ]]; then
@@ -89,6 +143,12 @@ function main() {
   mkdir --parents "${WRAPPER_DIR}"
 
   local entry name caps
+  local -a names=()
+  for entry in "${TARGETS[@]}"; do
+    names+=("${entry%% *}")
+  done
+  prune_wrappers "${WRAPPER_DIR}" "${PROFILE_BIN}" "${names[@]}"
+
   for entry in "${TARGETS[@]}"; do
     name="${entry%% *}"
     caps="${entry#* }"
