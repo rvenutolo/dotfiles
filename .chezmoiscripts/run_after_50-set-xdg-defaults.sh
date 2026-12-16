@@ -716,6 +716,17 @@ PROFILE
     printf 'FAIL unbound variable in profile.sh does not abort\n  exit: %s\n' "${e2e_rc}"
     failures=$((failures + 1))
   fi
+  make_stub_home "${e2e_dir}/failing"
+  printf '%s\n' 'false' >> "${e2e_dir}/failing/home/.config/profile.sh"
+  e2e_rc=0
+  run_script "${e2e_dir}/failing" "${script}" > /dev/null 2>&1 || e2e_rc=$?
+  if ((e2e_rc == 0)) && grep --quiet --fixed-strings 'xdg-mime default firefox.desktop ' \
+    -- "${e2e_dir}/failing/calls"; then
+    printf 'ok   failing command in profile.sh does not abort\n'
+  else
+    printf 'FAIL failing command in profile.sh does not abort\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
   rm --recursive --force -- "${e2e_dir:?}"
 
   if ((failures > 0)); then
