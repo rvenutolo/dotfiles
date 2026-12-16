@@ -33,6 +33,7 @@ readonly EXIT_CANNOT_RUN=2
 readonly UNREADABLE_MODE='000'
 readonly UNMATCHED='git_repos entry has no matching paths'
 readonly MISSING='missing: '
+readonly USAGE='usage: '
 # Enough filler keys after the match that their text exceeds a pipe buffer.
 readonly FILLER_KEYS=20000
 
@@ -249,7 +250,10 @@ function main() {
   expect 'full run reports a missing path' "${EXIT_MISSING}" "${MISSING}${tree}/home/conf.toml (conf)"
 
   run_checker "${tree}" "${tree}" '--bogus'
-  expect 'unknown argument exits 2' "${EXIT_CANNOT_RUN}" 'usage: '
+  expect 'unknown argument exits 2' "${EXIT_CANNOT_RUN}" "${USAGE}"
+
+  run_checker "${tree}" "${tree}" '--git-repos-only' 'extra'
+  expect 'extra argument exits 2' "${EXIT_CANNOT_RUN}" "${USAGE}"
 
   printf '%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed != 0)); then
