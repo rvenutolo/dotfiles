@@ -480,6 +480,18 @@ function self_test() {
   capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
   check 'empty wrapper dir: exits 0 silently' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
 
+  dir="${root}/no-profile-bin"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  add_wrapper "${dir}" "${UNLISTED_NAME}"
+  rmdir -- "${dir}/profile/bin"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'missing profile bin dir: exits 0 with one WARN line naming it' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  "*"${dir}/profile/bin"* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
+  check 'missing profile bin dir: prunes nothing' \
+    "$([[ "$(entry_count "${dir}/wrappers")" -eq 4 ]] && printf '%s' 'true')"
+
   export STUB_SETCAP_LOG="${root}/setcap.log"
   export STUB_SETCAP_VERIFY_EXIT=1
   export STUB_SETCAP_APPLY_EXIT=0
