@@ -4,12 +4,14 @@
 # script from the source tree with a PATH holding only stub `ssh-add`,
 # `ssh-keygen`, and askpass commands plus the few real tools it needs, so no
 # agent, keyring, or real key is touched. The stub ssh-add records the add it
-# was asked for instead of adding anything.
+# was asked for instead of adding anything. The askpass cases run a copy whose
+# candidate list is replaced by scratch paths, so no host askpass decides them.
 # Runs from the ssh-add-unlock-test pre-commit hook and by hand.
 # @noargs
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
+# @exitcode 2 could not run: the script's candidate list was not found
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -27,6 +29,10 @@ readonly SCRIPT_DIR
 readonly SUBJECT="${SCRIPT_DIR}/../dot_local/bin/executable_ssh-add-unlock"
 readonly EXIT_OK=0
 readonly EXIT_FAILED=1
+readonly EXIT_CANNOT_RUN=2
+# The first and last lines of the script's askpass candidate list.
+readonly CANDIDATES_START='readonly ASKPASS_CANDIDATES=('
+readonly CANDIDATES_END=')'
 readonly STUB_MODE='755'
 # Real tools the script and the stubs' shebang need.
 readonly -a REAL_TOOLS=('bash' 'date')
@@ -45,6 +51,8 @@ readonly WITH_ASKPASS='askpass'
 readonly WITHOUT_ASKPASS='no-askpass'
 
 tmp_root=''
+# The script run_subject runs: the real one, or a copy from make_subject.
+subject="${SUBJECT}"
 declare -i passed=0
 declare -i failed=0
 status=0
@@ -132,9 +140,42 @@ function run_subject() {
     printf '%s\n' 'printf PAYLOAD_RAN' | write_stub "${tmp_root}/bin" 'ksshaskpass'
   fi
   status=0
-  env --ignore-environment "${env_args[@]}" "${BASH}" "${SUBJECT}" < /dev/null > /dev/null \
+  env --ignore-environment "${env_args[@]}" "${BASH}" "${subject}" < /dev/null > /dev/null \
     2> "${tmp_root}/stderr" || status=$?
   err="$(< "${tmp_root}/stderr")"
+}
+
+# @description Write a copy of the script whose askpass candidate list holds
+# the given candidates instead.
+# @arg $1 out path of the copy
+# @arg $@ candidates the candidate list, after the first argument
+function make_subject() {
+  local -r out="$1"
+  shift
+  local -a lines=()
+  mapfile -t lines < "${SUBJECT}"
+  local line
+  local in_list='false'
+  local found='false'
+  for line in "${lines[@]}"; do
+    if [[ "${in_list}" == 'true' ]]; then
+      if [[ "${line}" == "${CANDIDATES_END}" ]]; then
+        in_list='false'
+        printf '%s\n' "${line}"
+      fi
+      continue
+    fi
+    printf '%s\n' "${line}"
+    if [[ "${line}" == "${CANDIDATES_START}" ]]; then
+      in_list='true'
+      found='true'
+      printf "  '%s'\n" "$@"
+    fi
+  done > "${out}"
+  if [[ "${found}" == 'false' || "${in_list}" == 'true' ]]; then
+    printf 'candidate list not found in %s\n' "${SUBJECT}" >&2
+    exit "${EXIT_CANNOT_RUN}"
+  fi
 }
 
 # @description Print the stub ssh-add's record of the add it was asked for, or
@@ -213,27 +254,40 @@ STUB
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == "${expected_add}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err} add=$(add_log)"
 
-  # With no bare-name askpass on PATH, the outcome depends on which absolute
-  # candidates this host has, so the expectation is read from the script's list.
-  grep --extended-regexp -- "^  '/" "${SUBJECT}" > "${tmp_root}/absolute-candidates"
-  local first_absolute=''
-  local candidate
-  while IFS="'" read -r _ candidate _; do
-    if [[ -x "${candidate}" ]]; then
-      first_absolute="${candidate}"
-      break
-    fi
-  done < "${tmp_root}/absolute-candidates"
+  # Askpass discovery, on a copy with scratch candidates: a missing and a
+  # non-executable absolute path, an executable one, and the bare name the
+  # WITH_ASKPASS stub provides.
+  local -r askpass_dir="${tmp_root}/askpass"
+  mkdir --parents -- "${askpass_dir}"
+  printf '%s\n' 'printf PAYLOAD_RAN' | write_stub "${askpass_dir}" 'executable'
+  printf '%s\n' '#!/bin/sh' > "${askpass_dir}/not-executable"
+  local -r copy="${tmp_root}/ssh-add-unlock-copy"
+
+  make_subject "${copy}" "${askpass_dir}/missing" "${askpass_dir}/not-executable" \
+    "${askpass_dir}/executable" 'ksshaskpass'
+  subject="${copy}"
+  run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
+  report 'askpass: first executable absolute candidate wins over a later bare name' \
+    "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${askpass_dir}/executable "* ]] \
+      && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
+
+  make_subject "${copy}" "${askpass_dir}/not-executable" 'ksshaskpass' "${askpass_dir}/executable"
+  run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
+  report 'askpass: bare name on PATH wins over a later absolute candidate' \
+    "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${tmp_root}/bin/ksshaskpass "* ]] \
+      && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
+
   run_subject "${DISPLAY_X}" "${WITHOUT_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  if [[ -n "${first_absolute}" ]]; then
-    report 'no askpass on PATH: uses the first absolute candidate present' \
-      "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${first_absolute} "* ]] && printf '%s' 'true')" \
-      "status=${status} err=${err} add=$(add_log)"
-  else
-    report 'no askpass anywhere: exits 1 with one ERROR line' \
-      "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR no askpass binary found'*
-        && "${err}" != *$'\n'* && -z "$(add_log)" ]] && printf '%s' 'true')" "status=${status} err=${err}"
-  fi
+  report 'askpass: bare name missing from PATH falls through to the absolute candidate' \
+    "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${askpass_dir}/executable "* ]] \
+      && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
+
+  make_subject "${copy}" "${askpass_dir}/missing" "${askpass_dir}/not-executable" 'ksshaskpass'
+  run_subject "${DISPLAY_X}" "${WITHOUT_ASKPASS}" "${key}" 0 "${other_listing}" 0
+  report 'askpass: none usable: exits 1 with one ERROR line' \
+    "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR no askpass binary found'*
+      && "${err}" != *$'\n'* && -z "$(add_log)" ]] && printf '%s' 'true')" "status=${status} err=${err}"
+  subject="${SUBJECT}"
 
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed > 0)); then
