@@ -11,8 +11,8 @@
 # current $HOME) and cannot run on a CI runner, which has no dotfiles applied.
 # The git_repos cross-check is pure data (.chezmoidata.yaml only) and is
 # portable, so `--git-repos-only` runs just that half — this is what the
-# pre-commit hook (and therefore CI) invokes. Plain `just check-paths` (no
-# flag) still runs both, for local use.
+# check-paths-git-repos pre-commit hook (and therefore CI) invokes. With no
+# flag (`.dev/check-paths.sh`, or `just check-paths`) it runs both, by hand.
 # @arg $1 optional; `--git-repos-only` to skip the $HOME existence check
 # @stderr one `missing: <abs-path> (<key>)` line per missing path
 # @stderr one `git_repos entry has no matching paths.<name>_dir: <name>` line
@@ -22,9 +22,14 @@
 # @exitcode 2 usage error, or the data file could not be read or held no
 #   entries to check
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 2
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
@@ -105,6 +110,7 @@ function query_data() {
 }
 
 # @description Verify every `paths.*` entry exists under $HOME.
+# @noargs
 # @set violations incremented per missing entry
 # @stderr one `missing: <abs-path> (<key>)` line per missing entry
 function check_paths_exist() {
@@ -114,6 +120,7 @@ function check_paths_exist() {
   local value
   query_data 'paths' --output-format=tsv '.paths | to_entries | map([.key, .value]) | .[]'
   mapfile -t entries < "${tmp_dir}/paths"
+  readonly entries
   for entry in "${entries[@]}"; do
     key="${entry%%$'\t'*}"
     value="${entry#*$'\t'}"
@@ -128,6 +135,7 @@ function check_paths_exist() {
 # key. `topgrade.toml.tmpl` ranges over `git_repos` and looks up
 # `paths.<name>_dir` for each; a mismatch fails template render at apply time.
 # This check catches the mismatch pre-merge instead.
+# @noargs
 # @set violations incremented per unmatched entry
 # @stderr one `git_repos entry has no matching paths.<name>_dir: <name>` line
 #   per unmatched entry
@@ -139,6 +147,7 @@ function check_git_repos_have_paths() {
   query_data 'path-keys' '.paths | keys | .[]'
   mapfile -t repo_names < "${tmp_dir}/repo-names"
   mapfile -t path_keys < "${tmp_dir}/path-keys"
+  readonly repo_names path_keys
   for repo in "${repo_names[@]}"; do
     if ! printf '%s\n' "${path_keys[@]}" | grep --line-regexp --fixed-strings "${repo}_dir" > /dev/null; then
       printf 'git_repos entry has no matching paths.%s_dir: %s\n' "${repo}" "${repo}" >&2
@@ -147,6 +156,13 @@ function check_git_repos_have_paths() {
   done
 }
 
+# @description Run the checks the mode selects and exit with the outcome.
+# @arg $1 mode optional; `--git-repos-only` to skip the $HOME existence check
+# @stderr one line per violation, or one error line
+# @exitcode 0 all checks pass
+# @exitcode 1 one or more violations
+# @exitcode 2 usage error, or the data file could not be read or held no
+#   entries to check
 function main() {
   local -r mode="${1:-}"
 
@@ -159,7 +175,7 @@ function main() {
       check_paths_exist
       ;;
     *)
-      printf 'usage: %s [--git-repos-only]\n' "${0##*/}" >&2
+      log_err "usage: ${0##*/} [--git-repos-only]"
       exit "${EXIT_CANNOT_RUN}"
       ;;
   esac

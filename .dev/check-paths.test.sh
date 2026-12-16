@@ -36,15 +36,54 @@ readonly MISSING='missing: '
 # Enough filler keys after the match that their text exceeds a pipe buffer.
 readonly FILLER_KEYS=20000
 
-TMP_ROOT=''
-declare -i PASSED=0
-declare -i FAILED=0
-ERR=''
-STATUS=0
+tmp_root=''
+declare -i passed=0
+declare -i failed=0
+err=''
+status=0
 
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level
+# @arg $2 message
+# @stderr the line
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message
+# @stderr the line
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message
+# @stderr the line
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message
+# @stderr the line
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Remove the suite's temp root, if one was made.
+# @noargs
 function cleanup() {
-  if [[ -n "${TMP_ROOT}" ]]; then
-    rm --recursive --force -- "${TMP_ROOT}"
+  if [[ -n "${tmp_root}" ]]; then
+    rm --recursive --force -- "${tmp_root}"
   fi
 }
 
@@ -57,10 +96,10 @@ function report() {
   local -r verdict="$2"
   local -r detail="$3"
   if [[ "${verdict}" == '0' ]]; then
-    PASSED+=1
+    passed+=1
     printf 'ok   %s\n' "${name}"
   else
-    FAILED+=1
+    failed+=1
     printf 'FAIL %s\n' "${name}"
     printf '     %s\n' "${detail}"
   fi
@@ -96,7 +135,7 @@ function write_data() {
 }
 
 # @description Run a fixture tree's copy of the checker with HOME set to the
-# tree's scratch HOME, capturing stderr and the exit status into ERR and STATUS.
+# tree's scratch HOME, capturing stderr and the exit status into err and status.
 # @arg $1 dir fixture tree root
 # @arg $2 cwd directory to run it from
 # @arg $@ arguments for the checker
@@ -104,10 +143,10 @@ function run_checker() {
   local -r dir="$1"
   local -r cwd="$2"
   shift 2
-  STATUS=0
+  status=0
   (cd -- "${cwd}" && HOME="${dir}/home" "${dir}/${CHECKER_REL}" "$@") \
-    > /dev/null 2> "${TMP_ROOT}/stderr" || STATUS=$?
-  ERR="$(< "${TMP_ROOT}/stderr")"
+    > /dev/null 2> "${tmp_root}/stderr" || status=$?
+  err="$(< "${tmp_root}/stderr")"
 }
 
 # @description Count the error lines in checker output: ERR-trap lines and
@@ -140,12 +179,12 @@ function expect() {
   local -r needle="$3"
   local -i error_lines=1
   if ((want == EXIT_CANNOT_RUN)); then
-    error_lines="$(count_error_lines "${ERR}")"
+    error_lines="$(count_error_lines "${err}")"
   fi
-  if ((STATUS == want && error_lines == 1)) && [[ "${ERR}" == *"${needle}"* ]]; then
+  if ((status == want && error_lines == 1)) && [[ "${err}" == *"${needle}"* ]]; then
     report "${name}" 0 ''
   else
-    report "${name}" 1 "status=${STATUS} want=${want} error_lines=${error_lines} err=${ERR}"
+    report "${name}" 1 "status=${status} want=${want} error_lines=${error_lines} err=${err}"
   fi
 }
 
@@ -153,50 +192,50 @@ function expect() {
 # @noargs
 function main() {
   trap cleanup EXIT
-  TMP_ROOT="$(mktemp --directory)"
+  tmp_root="$(mktemp --directory)"
   local tree
 
-  tree="${TMP_ROOT}/matched"
+  tree="${tmp_root}/matched"
   write_data "${tree}" 'scripts' 'scripts_dir'
   run_checker "${tree}" "${tree}" "${GIT_REPOS_ONLY}"
-  if ((STATUS == EXIT_OK)) && [[ "${ERR}" != *"${UNMATCHED}"* ]]; then
+  if ((status == EXIT_OK)) && [[ "${err}" != *"${UNMATCHED}"* ]]; then
     report 'matching key ahead of many others is found' 0 ''
   else
-    report 'matching key ahead of many others is found' 1 "status=${STATUS} err=${ERR}"
+    report 'matching key ahead of many others is found' 1 "status=${status} err=${err}"
   fi
 
-  tree="${TMP_ROOT}/unmatched"
+  tree="${tmp_root}/unmatched"
   write_data "${tree}" 'scripts' 'other_dir'
   run_checker "${tree}" "${tree}" "${GIT_REPOS_ONLY}"
   expect 'git_repos entry without a key is reported' "${EXIT_MISSING}" "${UNMATCHED}.scripts_dir: scripts"
 
-  run_checker "${tree}" "${TMP_ROOT}" "${GIT_REPOS_ONLY}"
+  run_checker "${tree}" "${tmp_root}" "${GIT_REPOS_ONLY}"
   expect 'run from another directory reads its own data file' "${EXIT_MISSING}" "${UNMATCHED}.scripts_dir: scripts"
 
-  tree="${TMP_ROOT}/unreadable"
+  tree="${tmp_root}/unreadable"
   write_data "${tree}" 'scripts' 'scripts_dir'
   chmod "${UNREADABLE_MODE}" -- "${tree}/${DATA_NAME}"
   run_checker "${tree}" "${tree}" "${GIT_REPOS_ONLY}"
   expect 'unreadable data file exits non-zero' "${EXIT_CANNOT_RUN}" "${DATA_NAME}"
 
-  tree="${TMP_ROOT}/absent"
+  tree="${tmp_root}/absent"
   make_tree "${tree}"
   run_checker "${tree}" "${tree}" "${GIT_REPOS_ONLY}"
   expect 'missing data file exits non-zero' "${EXIT_CANNOT_RUN}" "${DATA_NAME}"
 
-  tree="${TMP_ROOT}/empty"
+  tree="${tmp_root}/empty"
   make_tree "${tree}"
   : > "${tree}/${DATA_NAME}"
   run_checker "${tree}" "${tree}" "${GIT_REPOS_ONLY}"
   expect 'empty data file exits non-zero' "${EXIT_CANNOT_RUN}" "${DATA_NAME}"
 
-  tree="${TMP_ROOT}/no-repos"
+  tree="${tmp_root}/no-repos"
   make_tree "${tree}"
   printf 'git_repos: []\npaths:\n  scripts_dir: projects/scripts\n' > "${tree}/${DATA_NAME}"
   run_checker "${tree}" "${tree}" "${GIT_REPOS_ONLY}"
   expect 'empty git_repos list exits non-zero' "${EXIT_CANNOT_RUN}" "${DATA_NAME}"
 
-  tree="${TMP_ROOT}/paths-present"
+  tree="${tmp_root}/paths-present"
   make_tree "${tree}"
   printf 'git_repos:\n  - scripts\npaths:\n  scripts_dir: projects/scripts\n  conf: conf.toml\n' \
     > "${tree}/${DATA_NAME}"
@@ -205,12 +244,15 @@ function main() {
   run_checker "${tree}" "${tree}"
   expect 'full run passes when every path exists' "${EXIT_OK}" ''
 
-  rm --force -- "${TMP_ROOT}/paths-present/home/conf.toml"
+  rm --force -- "${tmp_root}/paths-present/home/conf.toml"
   run_checker "${tree}" "${tree}"
   expect 'full run reports a missing path' "${EXIT_MISSING}" "${MISSING}${tree}/home/conf.toml (conf)"
 
-  printf '%d passed, %d failed\n' "${PASSED}" "${FAILED}"
-  if ((FAILED != 0)); then
+  run_checker "${tree}" "${tree}" '--bogus'
+  expect 'unknown argument exits 2' "${EXIT_CANNOT_RUN}" 'usage: '
+
+  printf '%d passed, %d failed\n' "${passed}" "${failed}"
+  if ((failed != 0)); then
     exit 1
   fi
 }

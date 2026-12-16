@@ -45,6 +45,43 @@ declare -i failed=0
 err=''
 status=0
 
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level
+# @arg $2 message
+# @stderr the line
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message
+# @stderr the line
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message
+# @stderr the line
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message
+# @stderr the line
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
 # @description Remove the suite's temp root, if one was made.
 # @noargs
 function cleanup() {
