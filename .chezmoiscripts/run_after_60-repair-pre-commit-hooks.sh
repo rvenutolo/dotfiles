@@ -231,8 +231,10 @@ function self_test() {
     "$([[ "$(tail --lines=1 "${dir}/pre-commit")" == 'exec pre-commit "${ARGS[@]}"' ]] && echo true)"
   check 'inert INSTALL_PYTHON line kept' \
     "$(grep --quiet '^INSTALL_PYTHON=/nix/store/' "${dir}/pre-commit" && echo true)"
+  # store_path_left also fails when grep cannot read the hook, so the case
+  # first requires a readable hook.
   check 'no other store path left' \
-    "$(store_path_left "${dir}/pre-commit" || echo true)"
+    "$([[ -r "${dir}/pre-commit" ]] && ! store_path_left "${dir}/pre-commit" && printf '%s' 'true')"
   # A store path followed by more than a pipe buffer of text: the case where
   # an early-exiting grep loses the match to SIGPIPE.
   { printf '/nix/store/ffff-left/bin/bash\n' && seq 1 30000; } > "${root}/large-hook"
@@ -254,7 +256,9 @@ function self_test() {
     "$(cmp --quiet "${bak}/pre-commit" "${dir}/pre-commit" && echo true)"
   check 'second run logs no rewrite' "$([[ "${result}" != *'rewrote'* ]] && echo true)"
 
-  check 'missing hooks dir is a no-op' "$(repair_hooks_dir "${dir}/no-such-dir" && echo true)"
+  # Called plainly, not as a condition, so set -e still applies inside it.
+  result="$(repair_hooks_dir "${dir}/no-such-dir" 2>&1)"
+  check 'missing hooks dir is a no-op' "$([[ -z "${result}" ]] && printf '%s' 'true')"
 
   # End to end through the real entry point, against fixture repos. A commit
   # hook runs with GIT_INDEX_FILE and friends pointing at the committing repo,
