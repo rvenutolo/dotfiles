@@ -85,6 +85,15 @@ repos:
         types: [text]
         pass_filenames: false
         verbose: true
+      - id: no-executable-templates
+        name: forbid the executable bit on templates
+        # The other half of check-shebang-scripts-are-executable, which
+        # excludes templates: chezmoi renders a template, so its source file
+        # is never run and stays mode 644.
+        language: fail
+        entry: 'templates stay mode 644; run chmod -x and git update-index --chmod=-x on'
+        files: '\.tmpl$'
+        types: [executable]
       - id: check-paths-test
         name: check-paths test suite
         entry: .dev/check-paths.test.sh

@@ -549,6 +549,7 @@ than by the repo they come from:
   finding no shell file fails the hook. `check-shebang-scripts-are-executable`
   requires the executable bit on every file with a shebang, except the sourced
   files under `dot_config/exact_bash/` and `dot_config/*.sh` and all `*.tmpl`.
+  `no-executable-templates` rejects the executable bit on any `*.tmpl`.
 - **Secrets and hygiene** — `gitleaks`, `end-of-file-fixer`,
   `trailing-whitespace`, `check-added-large-files`, `check-yaml`.
 - **Spelling** — `typos`, whose two settings must not be removed (below).
