@@ -38,6 +38,11 @@ readonly KEPT_NAME='kept'
 readonly UNLISTED_NAME='unlisted'
 readonly UNINSTALLED_NAME='uninstalled'
 readonly OUTSIDE_FILE='outside-file'
+# The capabilities the wrapping cases apply, the mode of the stub setcap, and
+# the first bytes of the fake ELF binary.
+readonly TEST_CAPS='cap_net_raw+eip'
+readonly STUB_MODE='755'
+readonly ELF_HEADER=$'\x7fELF'
 
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
@@ -234,6 +239,43 @@ function wrapper_gone() {
   fi
 }
 
+# @description Print how many entries a directory holds, dot-named ones included.
+# @arg $1 dir Directory to count.
+function entry_count() {
+  local -r dir="$1"
+  local -ra entries=("${dir}"/*)
+  printf '%s' "${#entries[@]}"
+}
+
+# @description Make a case directory for apply_caps with a stub setcap that
+# logs each call and answers -v with STUB_SETCAP_VERIFY_EXIT.
+# @arg $1 dir Case directory to create.
+function make_caps_case() {
+  local -r dir="$1"
+  make_case "${dir}"
+  cat > "${dir}/setcap" << 'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_SETCAP_LOG}"
+if [[ "$1" == '-v' ]]; then
+  exit "${STUB_SETCAP_VERIFY_EXIT}"
+fi
+STUB
+  chmod "${STUB_MODE}" -- "${dir}/setcap"
+  printf '%s%s\n' "${ELF_HEADER}" 'fake binary' > "${dir}/outside/elf-binary"
+  ln --symbolic -- "${dir}/outside/elf-binary" "${dir}/profile/bin/${KEPT_NAME}"
+  : > "${STUB_SETCAP_LOG}"
+}
+
+# @description Run apply_caps on a case directory's fixtures for KEPT_NAME
+# through capture.
+# @arg $1 dir Case directory.
+# @set rc See capture.
+# @set output See capture.
+function run_apply_caps() {
+  local -r dir="$1"
+  capture apply_caps "${dir}/wrappers" "${dir}/profile/bin" "${dir}/setcap" "${KEPT_NAME}" "${TEST_CAPS}"
+}
+
 # @description Run the built-in test suite in a temp dir and exit. Every path is
 # a throwaway fixture: the real wrapper dir and nix profile are never touched.
 # @noargs
@@ -318,6 +360,75 @@ function self_test() {
   make_case "${dir}"
   capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
   check 'empty wrapper dir: exits 0 silently' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+
+  export STUB_SETCAP_LOG="${root}/setcap.log"
+  export STUB_SETCAP_VERIFY_EXIT=1
+
+  dir="${root}/caps-not-installed"
+  make_caps_case "${dir}"
+  rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
+  run_apply_caps "${dir}"
+  check 'not installed: exits 0 with an INFO skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"INFO  skip ${KEPT_NAME} (not installed)"* ]] && printf '%s' 'true')"
+  check 'not installed: nothing wrapped' \
+    "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-not-a-file"
+  make_caps_case "${dir}"
+  rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
+  ln --symbolic -- "${dir}/outside" "${dir}/profile/bin/${KEPT_NAME}"
+  run_apply_caps "${dir}"
+  check 'target not a file: exits 0 with a WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
+      && printf '%s' 'true')"
+  check 'target not a file: nothing wrapped' \
+    "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-script"
+  make_caps_case "${dir}"
+  printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
+  run_apply_caps "${dir}"
+  check 'non-ELF target: exits 0 with a WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] && printf '%s' 'true')"
+  check 'non-ELF target: nothing wrapped' \
+    "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-new"
+  make_caps_case "${dir}"
+  run_apply_caps "${dir}"
+  check 'new wrapper: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'new wrapper: copy of the store binary, mode 755' \
+    "$(cmp --silent -- "${dir}/outside/elf-binary" "${dir}/wrappers/${KEPT_NAME}" \
+      && [[ "$(stat --format='%a' -- "${dir}/wrappers/${KEPT_NAME}")" == "${STUB_MODE}" ]] && printf '%s' 'true')"
+  check 'new wrapper: stamp records the store path' \
+    "$([[ "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+  check 'new wrapper: setcap applies the caps inside the wrapper dir' \
+    "$([[ "$(< "${STUB_SETCAP_LOG}")" == "${TEST_CAPS} ${dir}/wrappers/"* ]] && printf '%s' 'true')"
+  check 'new wrapper: nothing else left in the wrapper dir' \
+    "$([[ "$(entry_count "${dir}/wrappers")" -eq 2 ]] && printf '%s' 'true')"
+
+  : > "${STUB_SETCAP_LOG}"
+  STUB_SETCAP_VERIFY_EXIT=0
+  run_apply_caps "${dir}"
+  check 'current wrapper: exits 0 with an INFO up to date' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"INFO  ${KEPT_NAME} up to date"* ]] && printf '%s' 'true')"
+  check 'current wrapper: setcap only verifies' \
+    "$([[ "$(< "${STUB_SETCAP_LOG}")" == "-v ${TEST_CAPS} ${dir}/wrappers/${KEPT_NAME}" ]] && printf '%s' 'true')"
+
+  : > "${STUB_SETCAP_LOG}"
+  STUB_SETCAP_VERIFY_EXIT=1
+  run_apply_caps "${dir}"
+  check 'wrapper missing its caps: rewrapped' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"wrapping ${KEPT_NAME}"*
+      && "$(< "${STUB_SETCAP_LOG}")" == *$'\n'"${TEST_CAPS} ${dir}/wrappers/"* ]] && printf '%s' 'true')"
+
+  printf '%s%s\n' "${ELF_HEADER}" 'new store binary' > "${dir}/outside/new-elf-binary"
+  ln --symbolic --force --no-dereference -- "${dir}/outside/new-elf-binary" "${dir}/profile/bin/${KEPT_NAME}"
+  STUB_SETCAP_VERIFY_EXIT=0
+  run_apply_caps "${dir}"
+  check 'store path changed: wrapper replaced and stamp updated' \
+    "$([[ "${rc}" -eq 0 && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/new-elf-binary" ]] \
+      && cmp --silent -- "${dir}/outside/new-elf-binary" "${dir}/wrappers/${KEPT_NAME}" && printf '%s' 'true')"
 
   # argument validation (exit happens in capture's background subshell)
   capture validate_args
