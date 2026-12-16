@@ -138,6 +138,13 @@ function main() {
       ;;
   esac
 
+  # With no work domains, the rewrite would drop the catch-all and route no
+  # work name to the VPN resolver.
+  if ((${#WORK_DOMAINS[@]} == 0)); then
+    log_err "no work routing domains rendered; leaving ${VPN_INTERFACE} DNS unchanged"
+    exit 1
+  fi
+
   if ! command -v resolvectl > /dev/null 2>&1; then
     log_err 'resolvectl not found'
     exit 1
