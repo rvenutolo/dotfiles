@@ -57,6 +57,8 @@ err=''
 writes=''
 reads=0
 tmp_left=''
+# Exit status of the stub resolvectl's domain read.
+stub_read_exit=0
 
 # @description Write one timestamped, levelled line to stderr.
 # @arg $1 level
@@ -181,7 +183,7 @@ function run_script() {
     path="${tmp_root}/bin:${path}"
   fi
   status=0
-  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" \
+  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" "STUB_READ_EXIT=${stub_read_exit}" \
     "${BASH}" "${script}" "${args[@]}" < /dev/null > /dev/null 2> "${dir}/stderr" || status=$?
   err="$(< "${dir}/stderr")"
   writes="$(< "${dir}/writes")"
@@ -232,7 +234,7 @@ if [[ "$1" == "domain" && $# -eq 2 ]]; then
     listing="${STUB_DIR}/listings/${#listings[@]}"
   fi
   printf "%s" "$(< "${listing}")"
-  exit 0
+  exit "${STUB_READ_EXIT}"
 fi
 printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
 
@@ -290,6 +292,13 @@ printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
   report "catch-all never arrives: ${MAX_ATTEMPTS} reads, warns, exits 0 without writing" \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${reads}" -eq "${MAX_ATTEMPTS}" && -z "${writes}"
       && "${err}" == *"${INTERFACE} never received ${CATCH_ALL}"* && "${err}" != *$'\n'* ]] && printf '%s' 'true')" \
+    "status=${status} reads=${reads} writes=${writes} err=${err}"
+
+  stub_read_exit=1
+  run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
+  stub_read_exit=0
+  report 'resolvectl read fails: exits non-zero without writing or polling' \
+    "$([[ "${status}" -ne "${EXIT_OK}" && "${reads}" -eq 1 && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   printf '\n%d passed, %d failed\n' "${passed}" "${failed}"
