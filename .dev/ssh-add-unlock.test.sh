@@ -76,15 +76,17 @@ function report() {
   fi
 }
 
-# @description Write a stub command.
+# @description Write a stub command whose body is read from stdin.
 # @arg $1 dir directory to write it in
 # @arg $2 name command name
-# @arg $3 body script body after the shebang
+# @stdin script body after the shebang
 function write_stub() {
   local -r dir="$1"
   local -r name="$2"
-  local -r body="$3"
-  printf '%s\n%s\n' '#!/usr/bin/env bash' "${body}" > "${dir}/${name}"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    cat
+  } > "${dir}/${name}"
   chmod "${STUB_MODE}" -- "${dir}/${name}"
 }
 
@@ -108,6 +110,7 @@ function run_subject() {
     "PATH=${tmp_root}/bin:${tmp_root}/tools"
     "HOME=${tmp_root}"
     "STUB_ADD_LOG=${tmp_root}/add.log"
+    "STUB_KEYGEN_LISTING=${KEYGEN_LISTING}"
     "STUB_KEYGEN_EXIT=${keygen_exit}"
     "STUB_AGENT_LISTING=${agent_listing}"
     "STUB_AGENT_EXIT=${agent_exit}"
@@ -126,7 +129,7 @@ function run_subject() {
   fi
   rm --force -- "${tmp_root}/bin/ksshaskpass" "${tmp_root}/add.log"
   if [[ "${askpass}" == "${WITH_ASKPASS}" ]]; then
-    write_stub "${tmp_root}/bin" 'ksshaskpass' 'printf PAYLOAD_RAN'
+    printf '%s\n' 'printf PAYLOAD_RAN' | write_stub "${tmp_root}/bin" 'ksshaskpass'
   fi
   status=0
   env --ignore-environment "${env_args[@]}" "${BASH}" "${SUBJECT}" < /dev/null > /dev/null \
@@ -154,16 +157,17 @@ function main() {
     tool_path="$(command -v "${tool}")"
     ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
   done
-  # shellcheck disable=SC2016 # the stub bodies expand at stub run time
-  write_stub "${tmp_root}/bin" 'ssh-keygen' \
-    "printf '%s\\n' '${KEYGEN_LISTING}'"$'\n''exit "${STUB_KEYGEN_EXIT}"'
-  # shellcheck disable=SC2016 # the stub bodies expand at stub run time
-  write_stub "${tmp_root}/bin" 'ssh-add' '
-if [[ "$1" == "-l" ]]; then
-  printf "%s\n" "${STUB_AGENT_LISTING}"
+  write_stub "${tmp_root}/bin" 'ssh-keygen' << 'STUB'
+printf '%s\n' "${STUB_KEYGEN_LISTING}"
+exit "${STUB_KEYGEN_EXIT}"
+STUB
+  write_stub "${tmp_root}/bin" 'ssh-add' << 'STUB'
+if [[ "$1" == '-l' ]]; then
+  printf '%s\n' "${STUB_AGENT_LISTING}"
   exit "${STUB_AGENT_EXIT}"
 fi
-printf "add %s askpass=%s require=%s\n" "$*" "${SSH_ASKPASS}" "${SSH_ASKPASS_REQUIRE}" > "${STUB_ADD_LOG}"'
+printf 'add %s askpass=%s require=%s\n' "$*" "${SSH_ASKPASS}" "${SSH_ASKPASS_REQUIRE}" > "${STUB_ADD_LOG}"
+STUB
   local -r key="${tmp_root}/id_test"
   printf 'private key\n' > "${key}"
   local -r expected_add="add -q ${key} askpass=${tmp_root}/bin/ksshaskpass require=prefer"

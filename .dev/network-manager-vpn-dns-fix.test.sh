@@ -124,15 +124,17 @@ function report() {
   fi
 }
 
-# @description Write a stub command.
+# @description Write a stub command whose body is read from stdin.
 # @arg $1 dir directory to write it in
 # @arg $2 name command name
-# @arg $3 body script body after the shebang
+# @stdin script body after the shebang
 function write_stub() {
   local -r dir="$1"
   local -r name="$2"
-  local -r body="$3"
-  printf '%s\n%s\n' '#!/usr/bin/env bash' "${body}" > "${dir}/${name}"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    cat
+  } > "${dir}/${name}"
   chmod "${STUB_MODE}" -- "${dir}/${name}"
 }
 
@@ -222,22 +224,22 @@ function main() {
     tool_path="$(command -v "${tool}")"
     ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
   done
-  write_stub "${tmp_root}/common" 'sleep' ':'
-  # shellcheck disable=SC2016 # the stub body expands at stub run time
-  write_stub "${tmp_root}/bin" 'resolvectl' '
-if [[ "$1" == "domain" && $# -eq 2 ]]; then
+  printf '%s\n' ':' | write_stub "${tmp_root}/common" 'sleep'
+  write_stub "${tmp_root}/bin" 'resolvectl' << 'STUB'
+if [[ "$1" == 'domain' && $# -eq 2 ]]; then
   reads="$(< "${STUB_DIR}/reads")"
   reads=$((reads + 1))
-  printf "%s\n" "${reads}" > "${STUB_DIR}/reads"
+  printf '%s\n' "${reads}" > "${STUB_DIR}/reads"
   listing="${STUB_DIR}/listings/${reads}"
   if [[ ! -f "${listing}" ]]; then
     listings=("${STUB_DIR}/listings/"*)
     listing="${STUB_DIR}/listings/${#listings[@]}"
   fi
-  printf "%s" "$(< "${listing}")"
+  printf '%s' "$(< "${listing}")"
   exit "${STUB_READ_EXIT}"
 fi
-printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
+printf '%s\n' "$*" >> "${STUB_DIR}/writes"
+STUB
 
   local -r script="${tmp_root}/script.sh"
   render "${DOMAIN_A}\\n\\n  ${DOMAIN_B}  \\n" "${script}"
