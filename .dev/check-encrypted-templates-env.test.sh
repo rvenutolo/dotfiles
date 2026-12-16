@@ -25,6 +25,8 @@ declare -i PASSED=0
 declare -i FAILED=0
 OUT=''
 STATUS=0
+# Directory run_checker puts first on the checker's PATH; empty for none.
+EXTRA_PATH=''
 
 function cleanup() {
   if [[ -n "${TMP_ROOT}" ]]; then
@@ -57,8 +59,8 @@ function make_fixture() {
   env "XDG_CONFIG_HOME=${TMP_ROOT}/xdg" chezmoi encrypt > "${TMP_ROOT}/fx/${name}"
 }
 
-# @description Run the checker with the scratch config, capturing combined
-# output and exit status into OUT and STATUS.
+# @description Run the checker with the scratch config and EXTRA_PATH, if set,
+# first on PATH, capturing combined output and exit status into OUT and STATUS.
 # @arg $1 ci value for CI; '-' leaves it unset
 # @arg $@ arguments for the checker
 function run_checker() {
@@ -67,6 +69,9 @@ function run_checker() {
   local -a env_args=("XDG_CONFIG_HOME=${TMP_ROOT}/xdg")
   if [[ "${ci}" != '-' ]]; then
     env_args+=("CI=${ci}")
+  fi
+  if [[ -n "${EXTRA_PATH}" ]]; then
+    env_args+=("PATH=${EXTRA_PATH}:${PATH}")
   fi
   STATUS=0
   (cd -- "${TMP_ROOT}/fx" && env --unset=CI "${env_args[@]}" "${CHECKER}" "$@") \
@@ -126,6 +131,16 @@ function main() {
 
   run_checker '-'
   expect 'no files exits 2' 2 ''
+
+  # A grep that cannot search (exit 2), such as one built without PCRE, must
+  # not read as "no match".
+  mkdir --parents -- "${TMP_ROOT}/grep-error-bin"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "${TMP_ROOT}/grep-error-bin/grep"
+  chmod +x -- "${TMP_ROOT}/grep-error-bin/grep"
+  EXTRA_PATH="${TMP_ROOT}/grep-error-bin"
+  run_checker '-' encrypted_bare.tmpl
+  EXTRA_PATH=''
+  expect 'grep error exits 2' 2 'encrypted_bare.tmpl'
 
   run_checker 'true' encrypted_bare.tmpl
   expect 'CI skips with a visible message' 0 'skipped'
