@@ -160,13 +160,27 @@ function sha_of() {
   git -C "$1" rev-parse "$2"
 }
 
-# @description Run apply_claude_config on a case directory, capturing the exit
-# status and stderr in the globals rc and output, with a fresh stub log.
+# @description Run a command in a background subshell and record its exit
+# status and combined output. A function run left of || or && runs with set -e
+# off throughout, so an unguarded failing command would pass unseen; in the
+# background set -e applies as on a live apply, and wait hands back the status.
+# @arg $@ command Command and its arguments.
+# @set rc Exit status of the command: self_test's local, reached through dynamic scope.
+# @set output Its stdout and stderr: self_test's local, reached the same way.
+function capture() {
+  local -r out_file="${SELF_TEST_ROOT}/capture.out"
+  rc=0
+  "$@" > "${out_file}" 2>&1 &
+  wait "$!" || rc=$?
+  output="$(< "${out_file}")"
+}
+
+# @description Run apply_claude_config on a case directory through capture,
+# with a fresh stub log.
 # @arg $1 dir Case directory holding a clone.
 function run_apply() {
   : > "${STUB_CHEZMOI_LOG}"
-  rc=0
-  output="$(apply_claude_config "$1/clone" "${CFG}" "${DEST}" 2>&1)" || rc=$?
+  capture apply_claude_config "$1/clone" "${CFG}" "${DEST}"
 }
 
 # @description Print true when the stub log holds init then apply, both naming
@@ -180,8 +194,9 @@ apply --config ${CFG} --source $1/clone --destination ${DEST}"
   fi
 }
 
-# @description Run the built-in test suite in a temp dir. No real clone, config
-# or chezmoi state is touched: chezmoi is a stub and every repo is throwaway.
+# @description Run the built-in test suite in a temp dir and exit. No real
+# clone, config or chezmoi state is touched: chezmoi is a stub and every repo is
+# throwaway.
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
   failures=0
@@ -239,8 +254,7 @@ STUB
 
   # clone dir absent
   : > "${STUB_CHEZMOI_LOG}"
-  rc=0
-  output="$(apply_claude_config "${root}/absent" "${CFG}" "${DEST}" 2>&1)" || rc=$?
+  capture apply_claude_config "${root}/absent" "${CFG}" "${DEST}"
   check 'absent clone: exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
   check 'absent clone: WARN names path and gh repo clone hint' \
     "$([[ "${output}" == *WARN*"${root}/absent"*"gh repo clone rvenutolo/claude-config ${root}/absent"* ]] && echo true)"
@@ -329,7 +343,7 @@ STUB
   make_fixture "${dir}"
   git -C "${dir}/clone" remote set-url origin "${root}/no-such-remote.git"
   before="$(sha_of "${dir}/clone" HEAD)"
-  output="$(update_clone "${dir}/clone" 2>&1)" && rc=0 || rc=$?
+  capture update_clone "${dir}/clone"
   check 'missing remote: update_clone exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
   check 'missing remote: update_clone WARNs the failed pull' "$([[ "${output}" == *WARN*'fast-forward pull failed'* ]] && echo true)"
   run_apply "${dir}"
@@ -339,7 +353,7 @@ STUB
   # clone dir that is not a git repository
   dir="${root}/notgit"
   mkdir --parents -- "${dir}/clone"
-  output="$(update_clone "${dir}/clone" 2>&1)" && rc=0 || rc=$?
+  capture update_clone "${dir}/clone"
   check 'not a git repo: update_clone exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
   check 'not a git repo: WARN names the reason' "$([[ "${output}" == *WARN*'is not a git repository'* ]] && echo true)"
   run_apply "${dir}"
@@ -366,28 +380,25 @@ STUB
   check 'apply fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && echo true)"
   check 'apply fails: init and apply both ran' "$(init_then_apply_logged "${dir}")"
 
-  # argument validation (exit happens in a command substitution's subshell)
-  rc=0
-  output="$(validate_args 2>&1)" || rc=$?
+  # argument validation (exit happens in capture's background subshell)
+  capture validate_args
   check 'no arguments: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && echo true)"
-  rc=0
-  output="$(validate_args --self-test 2>&1)" || rc=$?
+  capture validate_args --self-test
   check '--self-test alone: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && echo true)"
   local arg_case
   for arg_case in '--selftest' '--help' ''; do
-    rc=0
-    output="$(validate_args "${arg_case}" 2>&1)" || rc=$?
+    capture validate_args "${arg_case}"
     check "argument '${arg_case}': exit 2 with usage" "$([[ "${rc}" -eq 2 && "${output}" == usage:* ]] && echo true)"
   done
-  rc=0
-  output="$(validate_args --self-test extra 2>&1)" || rc=$?
+  capture validate_args --self-test extra
   check '--self-test with an extra argument: exit 2 with usage' "$([[ "${rc}" -eq 2 && "${output}" == usage:* ]] && echo true)"
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
-    return 1
+    exit 1
   fi
   printf '\nall cases passed\n'
+  exit 0
 }
 
 # @description Reject any argument other than a lone --self-test, so a mistyped
@@ -412,10 +423,7 @@ function validate_args() {
 function main() {
   validate_args "$@"
   if [[ "${1:-}" == '--self-test' ]]; then
-    local rc=0
-    # `|| rc=$?` keeps a failing suite from firing the ERR trap on top of its own report.
-    self_test || rc=$?
-    exit "${rc}"
+    self_test
   fi
   apply_claude_config "${CLONE_DIR}" "${CONFIG_FILE}" "${DEST_DIR}"
 }
