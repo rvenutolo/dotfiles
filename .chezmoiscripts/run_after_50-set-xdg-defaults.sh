@@ -349,10 +349,15 @@ function scan_stale_handlers() {
   fi
   local -r ids="${tmp_dir}/handler-ids"
   local id
+  local -i grep_status=0
   local stale=0
-  # grep exits 1 when the file names no .desktop id, which is not an error.
   grep --only-matching --extended-regexp "[${UPPER}${LOWER}${DIGITS}._+-]+\.desktop" -- "${file}" \
-    > "${ids}" || true
+    > "${ids}" || grep_status=$?
+  # grep exits 1 when the file names no .desktop id, which is not an error.
+  if ((grep_status > 1)); then
+    log_warn "cannot scan ${file} for stale handlers"
+    return 0
+  fi
   sort --unique --output="${ids}" -- "${ids}"
   while IFS= read -r id; do
     [[ -n "${id}" ]] || continue
