@@ -39,6 +39,7 @@ readonly CATCH_ALL='~.'
 readonly MAX_ATTEMPTS=50
 readonly POLL_INTERVAL_SECONDS='0.1'
 readonly DIGITS='0123456789'
+readonly EXIT_USAGE=2
 
 # Set once main makes its temp directory; the EXIT trap removes it.
 tmp_dir=''
@@ -202,4 +203,8 @@ function main() {
   resolvectl flush-caches
 }
 
+if (($# < 2)); then
+  log_err 'usage: 99-vpn-dns-fix <interface> <action>'
+  exit "${EXIT_USAGE}"
+fi
 main "$@"
