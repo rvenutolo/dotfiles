@@ -29,7 +29,7 @@ readonly EXIT_OK=0
 readonly EXIT_FAILED=1
 readonly STUB_MODE='755'
 # Real tools the script and the stubs' shebang need.
-readonly -a REAL_TOOLS=('awk' 'bash' 'date' 'grep')
+readonly -a REAL_TOOLS=('bash' 'date')
 # The key's fingerprint, another key's, and ssh-keygen's listing of the key.
 readonly KEY_FINGERPRINT='SHA256:keyfingerprint'
 readonly OTHER_FINGERPRINT='SHA256:otherfingerprint'

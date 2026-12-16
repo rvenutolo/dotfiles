@@ -38,7 +38,7 @@ readonly EXIT_FAILED=1
 readonly EXIT_CANNOT_RUN=2
 readonly STUB_MODE='755'
 # Real tools the script and the stubs' shebang need.
-readonly -a REAL_TOOLS=('bash' 'date' 'grep' 'sed' 'tr')
+readonly -a REAL_TOOLS=('bash' 'date' 'grep' 'mktemp' 'rm' 'sed' 'tr')
 readonly INTERFACE='tun0'
 readonly CATCH_ALL='~.'
 # Placeholder routing domains, and a search domain the VPN client pushes.

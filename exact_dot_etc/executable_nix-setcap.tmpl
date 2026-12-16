@@ -10,7 +10,12 @@
 # Runs with no arguments from the service; --self-test runs the built-in suite
 # (the nix-setcap-self-test pre-commit hook).
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 # prune_wrappers lists the wrapper dir with a glob, which must see its dot-named
@@ -26,9 +31,12 @@ readonly TARGETS=(
   'tcpdump cap_net_raw,cap_net_admin+eip'
   'traceroute cap_net_raw+eip'
 )
-readonly PROFILE_BIN="{{ .chezmoi.homeDir }}/.nix-profile/bin"
+readonly PROFILE_BIN='{{ .chezmoi.homeDir }}/{{ .paths.nix_user_profile }}/bin'
 readonly WRAPPER_DIR='/usr/local/lib/netcaps'
 readonly SETCAP='/usr/sbin/setcap'
+# The first four bytes of every ELF binary, as od prints them.
+readonly ELF_MAGIC='7f454c46'
+readonly WRAPPER_MODE='755'
 readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
 # Self-test fixtures: a target that is listed and installed, one installed but
@@ -47,12 +55,42 @@ readonly ELF_HEADER=$'\x7fELF'
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
 
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
 function log() {
-  printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
 }
-function log_info() { log INFO "$*"; }
-function log_warn() { log WARN "$*"; }
-function log_err() { log ERROR "$*"; }
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
 
 # @description Remove the self-test's scratch directory, if one is left.
 # @noargs
@@ -136,6 +174,7 @@ function apply_caps() {
 
   local target
   target="$(readlink --canonicalize "${link}")"
+  readonly target
   if [[ ! -f "${target}" ]]; then
     log_warn "skip ${name} (target ${target} missing)"
     return 0
@@ -145,7 +184,8 @@ function apply_caps() {
   # binaries can carry them. Warn+skip anything whose magic is not 0x7f ELF.
   local magic
   magic="$(od --address-radix=n --format=x1 --read-bytes=4 "${target}" | tr --delete ' ')"
-  if [[ "${magic}" != '7f454c46' ]]; then
+  readonly magic
+  if [[ "${magic}" != "${ELF_MAGIC}" ]]; then
     log_warn "skip ${name} (${target} is not an ELF binary; caps would be ignored)"
     return 0
   fi
@@ -154,14 +194,14 @@ function apply_caps() {
   # already carries the desired caps. setcap -v validates the file's actual
   # capability set against the same +eip syntax, so it is immune to getcap's
   # =eip display normalization (a string-compare on getcap output never matches).
-  if [[ -f "${stamp}" && -f "${wrapper}" && "$(cat "${stamp}")" == "${target}" ]] \
+  if [[ -f "${stamp}" && -f "${wrapper}" && "$(< "${stamp}")" == "${target}" ]] \
     && "${setcap}" -v "${caps}" "${wrapper}" > /dev/null 2>&1; then
     log_info "${name} up to date"
     return 0
   fi
 
   log_info "wrapping ${name}: ${target} -> ${wrapper} (${caps})"
-  install --mode=0755 --no-target-directory "${target}" "${wrapper}"
+  install --mode="${WRAPPER_MODE}" --no-target-directory "${target}" "${wrapper}"
   "${setcap}" "${caps}" "${wrapper}"
   printf '%s\n' "${target}" > "${stamp}"
 }
@@ -399,7 +439,7 @@ function self_test() {
   check 'new wrapper: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
   check 'new wrapper: copy of the store binary, mode 755' \
     "$(cmp --silent -- "${dir}/outside/elf-binary" "${dir}/wrappers/${KEPT_NAME}" \
-      && [[ "$(stat --format='%a' -- "${dir}/wrappers/${KEPT_NAME}")" == "${STUB_MODE}" ]] && printf '%s' 'true')"
+      && [[ "$(stat --format='%a' -- "${dir}/wrappers/${KEPT_NAME}")" == "${WRAPPER_MODE}" ]] && printf '%s' 'true')"
   check 'new wrapper: stamp records the store path' \
     "$([[ "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
   check 'new wrapper: setcap applies the caps inside the wrapper dir' \
