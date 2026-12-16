@@ -598,7 +598,9 @@ than by the repo they come from:
   `.dev/network-manager-vpn-dns-fix.test.sh`, which renders the
   NetworkManager VPN DNS script with placeholder domains in place of its
   encrypted list, so it runs in CI and never decrypts, and runs it against a
-  stub `resolvectl`. These are the
+  stub `resolvectl`. `symlink-target-scripts-test` runs
+  `.dev/symlink-target-scripts.test.sh`, which runs the micro buffers and AWS
+  cache directory scripts under a scratch `HOME`. These are the
   repo's own tests, not third-party linters; a change to any of these scripts
   that breaks its suite fails the commit.
 

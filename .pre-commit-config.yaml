@@ -283,6 +283,12 @@ repos:
         language: system
         files: ^(\.dev/network-manager-vpn-dns-fix\.test\.sh|exact_dot_etc/executable_network-manager-aws-vpn-dns-fix\.tmpl)$
         pass_filenames: false
+      - id: symlink-target-scripts-test
+        name: symlink target scripts test suite
+        entry: .dev/symlink-target-scripts.test.sh
+        language: system
+        files: ^(\.dev/symlink-target-scripts\.test\.sh|dot_config/exact_micro/run_onchange_create-buffer-symlink-target|run_onchange_create-aws-symlink-target\.tmpl)$
+        pass_filenames: false
       - id: validate-env-test
         name: validate-env test suite
         entry: .dev/validate-env.test.sh
