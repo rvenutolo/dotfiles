@@ -592,6 +592,73 @@ function case_git_ref_missing_dies() {
   fi
 }
 
+# @description Make a fixture file unreadable, failing the case outright when
+# it stays readable (as under root): a readable fixture would let the
+# unreadable-file cases pass without reaching the read error they guard.
+# @arg $1 file to make unreadable
+# @exitcode 0 the file is now unreadable
+# @exitcode 1 the file is still readable
+function make_unreadable() {
+  local -r file="$1"
+  chmod 000 -- "${file}"
+  [[ ! -r "${file}" ]]
+}
+
+# @description A base file that is listed but cannot be read must stop the
+# gate: read as empty, its pins vanish, the repoint below goes one-sided, and
+# the gate reports OK.
+function case_unreadable_base_file() {
+  new_pair 'unreadable-base'
+  write_workflow "${PAIR_BASE}" 'ci.yaml' "actions/checkout@${SHA_A} # v7.0.1"
+  write_workflow "${PAIR_HEAD}" 'ci.yaml' "actions/checkout@${SHA_B} # v7.0.1"
+  if ! make_unreadable "${PAIR_BASE}/.github/workflows/ci.yaml"; then
+    printf 'FAIL unreadable base file exits 2: fixture is still readable\n' >&2
+    FAILED=$((FAILED + 1))
+    return 0
+  fi
+  assert_case 'unreadable base file exits 2' 2 'cannot read' "${PAIR_BASE}" "${PAIR_HEAD}"
+}
+
+# @description A head file that cannot be read must stop the gate with exit 2,
+# not skip the file's pins and not exit 1 (which means "pin repointed").
+function case_unreadable_head_file() {
+  new_pair 'unreadable-head'
+  write_workflow "${PAIR_BASE}" 'ci.yaml' "actions/checkout@${SHA_A} # v7.0.1"
+  write_workflow "${PAIR_HEAD}" 'ci.yaml' "actions/checkout@${SHA_B} # v7.0.1"
+  if ! make_unreadable "${PAIR_HEAD}/.github/workflows/ci.yaml"; then
+    printf 'FAIL unreadable head file exits 2: fixture is still readable\n' >&2
+    FAILED=$((FAILED + 1))
+    return 0
+  fi
+  assert_case 'unreadable head file exits 2' 2 'cannot read' "${PAIR_BASE}" "${PAIR_HEAD}"
+}
+
+# @description A head side with no scanned file is no input, and a check with
+# no input fails rather than reporting a clean run over nothing.
+function case_zero_head_files() {
+  new_pair 'zero-head-files'
+  write_workflow "${PAIR_BASE}" 'ci.yaml' "actions/checkout@${SHA_A} # v7.0.1"
+  assert_case 'zero head-side scanned files exits 2' 2 'no scanned files' "${PAIR_BASE}" "${PAIR_HEAD}"
+}
+
+# @description A base side with no scanned file would make every head pin
+# one-sided, so nothing is compared: that fails too.
+function case_zero_base_files() {
+  new_pair 'zero-base-files'
+  write_workflow "${PAIR_HEAD}" 'ci.yaml' "actions/checkout@${SHA_A} # v7.0.1"
+  assert_case 'zero base-side scanned files exits 2' 2 'no scanned files' "${PAIR_BASE}" "${PAIR_HEAD}"
+}
+
+# @description The checker finds the repo from its own path, so running it
+# from a subdirectory still scans the whole repo, on both sides.
+function case_git_ref_other_directory() {
+  local repo
+  repo="$(new_git_repo 'git-other-dir' "actions/checkout@${SHA_A} # v7.0.1" \
+    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  assert_git_case 'run from another directory scans the repo' 0 '2 pin(s) across 2 file(s)' \
+    "${repo}" "${repo}/${CHECKER_REL%/*}"
+}
+
 function main() {
   # Git exports GIT_DIR, GIT_INDEX_FILE and friends to hooks, and this suite
   # runs as a pre-commit hook. Inherited, they make every `git -C <scratch>`
@@ -643,6 +710,11 @@ function main() {
   case_git_ref_clean
   case_git_ref_repoint
   case_git_ref_missing_dies
+  case_unreadable_base_file
+  case_unreadable_head_file
+  case_zero_head_files
+  case_zero_base_files
+  case_git_ref_other_directory
 
   printf '\n%d passed, %d failed\n' "${PASSED}" "${FAILED}"
   ((FAILED == 0))
