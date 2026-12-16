@@ -10,8 +10,9 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: chezmoi is missing or the template's osRelease
-# lookup changed
+# @exitcode 2 could not run: chezmoi is missing, the template's osRelease
+# lookup changed, the template does not render, or the temp directory could not
+# be made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -122,7 +123,10 @@ function run_as() {
   readonly template_text
   printf '%s\n' "${template_text/"${OS_RELEASE_LOOKUP}"/"dict \"id\" \"${id}\" \"idLike\" \"${id_like}\""}" \
     > "${dir}/script.tmpl"
-  chezmoi execute-template --source "${REPO_ROOT}" < "${dir}/script.tmpl" > "${dir}/script.sh"
+  if ! chezmoi execute-template --source "${REPO_ROOT}" < "${dir}/script.tmpl" > "${dir}/script.sh"; then
+    log_err "cannot render ${TEMPLATE} for ${id}"
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   cat > "${dir}/bin/sudo" << 'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${0%/*}/../calls"
@@ -169,7 +173,10 @@ function main() {
     exit "${EXIT_CANNOT_RUN}"
   fi
   trap cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log_err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
 
   expect_calls 'debian upgrades and installs unattended with apt-get' 'debian' '' \
     'apt-get update' \

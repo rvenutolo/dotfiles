@@ -11,8 +11,8 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: a required tool is missing or the template did
-# not render as expected
+# @exitcode 2 could not run: a required tool is missing, the template did not
+# render as expected, or the temp directory could not be made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -148,7 +148,8 @@ function stub_sha256() {
 
 # @description Render the template into rendered, with the checksums set to
 # the stub contents' digests. Exits EXIT_CANNOT_RUN when the rendered keys
-# directory is not under HOME, as a run could then reach the real keys.
+# directory is not under HOME, as a run could then reach the real keys, and
+# when the template does not render.
 # @noargs
 # @set rendered Path of the rendered script.
 function render() {
@@ -162,7 +163,10 @@ function render() {
   local -r data="{\"checksums\":{\"crypt_age_key\":\"${age_sum}\",\"crypt_id_ed25519\":\"${id_sum}\",\
 \"crypt_id_ed25519_pub\":\"${pub_sum}\"}}"
   rendered="${tmp_root}/get-keys.sh"
-  chezmoi execute-template --source "${REPO_ROOT}" --override-data "${data}" < "${TEMPLATE}" > "${rendered}"
+  if ! chezmoi execute-template --source "${REPO_ROOT}" --override-data "${data}" < "${TEMPLATE}" > "${rendered}"; then
+    log_err "cannot render ${TEMPLATE}"
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   if ! grep --quiet --fixed-strings -- "${KEYS_DIR_LINE}${KEYS_REL}\"" "${rendered}"; then
     log_err "rendered script keeps its keys outside HOME/${KEYS_REL}: ${rendered}"
     exit "${EXIT_CANNOT_RUN}"
@@ -272,7 +276,10 @@ function main() {
     fi
   done
   trap cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log_err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   render
   local dir name ok
 

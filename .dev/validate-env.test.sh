@@ -9,8 +9,9 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: chezmoi is missing or the template's os-release
-# path changed
+# @exitcode 2 could not run: chezmoi is missing, the template's os-release
+# path changed, the template does not render, or the temp directory could not
+# be made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -134,9 +135,12 @@ function run_with() {
   template_text="$(< "${TEMPLATE}")"
   readonly template_text
   printf '%s\n' "${template_text//"${OS_RELEASE_LITERAL}"/"'${fixture}'"}" > "${dir}/script.tmpl"
-  chezmoi execute-template --source "${REPO_ROOT}" \
+  if ! chezmoi execute-template --source "${REPO_ROOT}" \
     --override-data "{\"is_arch\":${arch},\"is_debian\":${debian},\"is_fedora\":${fedora}}" \
-    < "${dir}/script.tmpl" > "${dir}/script.sh"
+    < "${dir}/script.tmpl" > "${dir}/script.sh"; then
+    log_err "cannot render ${TEMPLATE}"
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   status=0
   bash "${dir}/script.sh" < /dev/null > /dev/null 2> "${dir}/stderr" || status=$?
   err="$(< "${dir}/stderr")"
@@ -189,7 +193,10 @@ function main() {
     exit "${EXIT_CANNOT_RUN}"
   fi
   trap cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log_err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
 
   expect_pass 'matching distro flag passes' "${FLAGS_DEBIAN}" 'ID=debian'
   expect_pass 'ID_LIKE derivative matches its family' "${FLAGS_DEBIAN}" $'ID=ubuntu\nID_LIKE=debian'

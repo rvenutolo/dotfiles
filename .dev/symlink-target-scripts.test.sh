@@ -10,8 +10,9 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: chezmoi is missing or a template lacks the home
-# directory reference
+# @exitcode 2 could not run: chezmoi is missing, a template lacks the home
+# directory reference or does not render, or the temp directory could not be
+# made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -132,7 +133,10 @@ function render() {
   template_text="$(< "${template}")"
   readonly template_text
   printf '%s\n' "${template_text//"${HOME_DIR_REF}"/"${case_home}"}" > "${out}.tmpl"
-  chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"
+  if ! chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"; then
+    log_err "cannot render ${template}"
+    exit "${EXIT_CANNOT_RUN}"
+  fi
 }
 
 # @description Print where a symlink template's link points under the case's
@@ -184,7 +188,10 @@ function main() {
     fi
   done
   trap cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log_err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   # A umask that leaves new directories group- and world-readable, so the
   # mode cases do not depend on the caller's umask.
   umask 022

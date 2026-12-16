@@ -10,10 +10,12 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
+# @exitcode 2 could not run: a real tool is missing or the temp directory could
+# not be made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
-  exit 1
+  exit 2
 fi
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -28,6 +30,7 @@ readonly SUBJECT="${SCRIPT_DIR}/../exact_dot_etc/executable_find-etc-symlinks"
 readonly SUBJECT_NAME='find-etc-symlinks'
 readonly EXIT_OK=0
 readonly EXIT_FAILED=1
+readonly EXIT_CANNOT_RUN=2
 # Real tools the script and the stub find-symlinks need.
 readonly -a REAL_TOOLS=('bash' 'date' 'dirname' 'realpath')
 readonly STUB_MODE='755'
@@ -100,7 +103,10 @@ function args_are_own_dir() {
 function main() {
   trap cleanup EXIT
   local scratch
-  scratch="$(mktemp --directory)"
+  if ! scratch="$(mktemp --directory)"; then
+    printf '%s\n' 'cannot create a temp directory' >&2
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   readonly scratch
   # Resolved, so it compares equal to the stub's realpath output.
   tmp_root="$(realpath -- "${scratch}")"
@@ -108,7 +114,10 @@ function main() {
   mkdir --parents -- "${tmp_root}/etc" "${tmp_root}/elsewhere" "${tmp_root}/bin" "${tmp_root}/tools"
   local tool tool_path
   for tool in "${REAL_TOOLS[@]}"; do
-    tool_path="$(command -v "${tool}")"
+    if ! tool_path="$(command -v "${tool}")"; then
+      printf '%s not found\n' "${tool}" >&2
+      exit "${EXIT_CANNOT_RUN}"
+    fi
     ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
   done
   cp -- "${SUBJECT}" "${tmp_root}/etc/${SUBJECT_NAME}"

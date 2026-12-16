@@ -11,8 +11,9 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: chezmoi is missing or the template's encrypted
-# include changed
+# @exitcode 2 could not run: chezmoi is missing, the template's encrypted
+# include changed, the template does not render, a real tool is missing, or the
+# temp directory could not be made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -149,7 +150,10 @@ function render() {
   template_text="$(< "${TEMPLATE}")"
   readonly template_text
   printf '%s\n' "${template_text//"${DOMAINS_SOURCE}"/"\"${domains}\""}" > "${out}.tmpl"
-  chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"
+  if ! chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"; then
+    log_err "cannot render ${TEMPLATE}"
+    exit "${EXIT_CANNOT_RUN}"
+  fi
 }
 
 # @description Run the rendered script with dispatcher arguments and a sequence
@@ -218,11 +222,17 @@ function main() {
     exit "${EXIT_CANNOT_RUN}"
   fi
   trap cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log_err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   mkdir --parents -- "${tmp_root}/bin" "${tmp_root}/tools" "${tmp_root}/common"
   local tool tool_path
   for tool in "${REAL_TOOLS[@]}"; do
-    tool_path="$(command -v "${tool}")"
+    if ! tool_path="$(command -v "${tool}")"; then
+      log_err "${tool} not found"
+      exit "${EXIT_CANNOT_RUN}"
+    fi
     ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
   done
   printf '%s\n' ':' | write_stub "${tmp_root}/common" 'sleep'

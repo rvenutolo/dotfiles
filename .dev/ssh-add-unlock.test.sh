@@ -11,11 +11,12 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
-# @exitcode 2 could not run: the script's candidate list was not found
+# @exitcode 2 could not run: the script's candidate list was not found, a
+# real tool is missing, or the temp directory could not be made
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
-  exit 1
+  exit 2
 fi
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -129,7 +130,7 @@ function run_subject() {
     "${DISPLAY_NONE}") ;;
     *)
       printf 'unknown display option: %s\n' "${display}" >&2
-      exit 2
+      exit "${EXIT_CANNOT_RUN}"
       ;;
   esac
   if [[ -n "${key}" ]]; then
@@ -191,11 +192,17 @@ function add_log() {
 # @noargs
 function main() {
   trap cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    printf '%s\n' 'cannot create a temp directory' >&2
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   mkdir --parents -- "${tmp_root}/bin" "${tmp_root}/tools"
   local tool tool_path
   for tool in "${REAL_TOOLS[@]}"; do
-    tool_path="$(command -v "${tool}")"
+    if ! tool_path="$(command -v "${tool}")"; then
+      printf '%s not found\n' "${tool}" >&2
+      exit "${EXIT_CANNOT_RUN}"
+    fi
     ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
   done
   write_stub "${tmp_root}/bin" 'ssh-keygen' << 'STUB'
