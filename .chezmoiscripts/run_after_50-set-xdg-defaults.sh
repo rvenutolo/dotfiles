@@ -19,6 +19,7 @@ trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 # never fail an apply over a cosmetic default.
 
 readonly PROFILE_SH="${HOME}/.config/profile.sh"
+readonly EXIT_USAGE=2
 
 # MIME types to route to the chosen GUI editor.
 # text/html and application/xhtml+xml belong to the browser role below.
@@ -584,7 +585,24 @@ FIXTURE
   return 0
 }
 
+# @description Exit with a usage line unless the arguments are none or exactly
+# --self-test, so a mistyped flag cannot fall through to the live run.
+# @arg $@ args Command-line arguments of the script.
+# @stderr One usage line when an argument is not accepted.
+# @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
+function validate_args() {
+  if (($# == 0)); then
+    return 0
+  fi
+  if (($# == 1)) && [[ "$1" == '--self-test' ]]; then
+    return 0
+  fi
+  log::err 'usage: run_after_50-set-xdg-defaults.sh [--self-test]'
+  exit "${EXIT_USAGE}"
+}
+
 function main() {
+  validate_args "$@"
   if [[ "${1:-}" == '--self-test' ]]; then
     self_test
     exit $?
