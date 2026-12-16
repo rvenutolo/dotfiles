@@ -106,6 +106,12 @@ repos:
         language: system
         files: ^\.dev/lint-bash(\.test)?\.sh$
         pass_filenames: false
+      - id: check-renovate-digests-test
+        name: check-renovate-digests test suite
+        entry: .dev/check-renovate-digests.test.sh
+        language: system
+        files: ^\.dev/check-renovate-digests(\.test)?\.sh$
+        pass_filenames: false
       - id: check-renovate-digests
         name: enforce digest presence for renovate-tagged externals
         language: system
