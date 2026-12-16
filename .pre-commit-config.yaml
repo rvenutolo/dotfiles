@@ -191,7 +191,10 @@ repos:
       - id: pin-digest-provenance-test
         name: self-test the pin digest provenance gate
         language: system
-        entry: .dev/check-pin-digest-provenance.test.sh
+        # Run from inside .dev/ by a bare file name, the invocation where the
+        # suite must find the checker from its own resolved path rather than a
+        # directory prefix in its name.
+        entry: bash -c 'cd -- .dev && exec bash check-pin-digest-provenance.test.sh'
         files: '^\.dev/check-pin-digest-provenance(\.test)?\.sh$'
         pass_filenames: false
         # Only the SUITE runs here. The gate itself is a diff against the PR's
