@@ -586,7 +586,9 @@ than by the repo they come from:
   it with stub `curl` and `age` under a scratch `HOME` (`script` supplies the
   terminal the passphrase prompt needs). `install-packages-test` runs
   `.dev/install-packages.test.sh`, which renders the package bootstrap script
-  once per distro family and runs it against a stub `sudo`. These are the
+  once per distro family and runs it against a stub `sudo`. `validate-env-test`
+  runs `.dev/validate-env.test.sh`, which renders the distro-flag check with
+  overridden flags against a fixture os-release. These are the
   repo's own tests, not third-party linters; a change to any of these scripts
   that breaks its suite fails the commit.
 

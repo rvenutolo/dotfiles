@@ -259,3 +259,9 @@ repos:
         language: system
         files: ^(\.dev/install-packages\.test\.sh|\.chezmoiscripts/run_onchange_before_00-install-packages\.sh\.tmpl)$
         pass_filenames: false
+      - id: validate-env-test
+        name: validate-env test suite
+        entry: .dev/validate-env.test.sh
+        language: system
+        files: ^(\.dev/validate-env\.test\.sh|\.chezmoiscripts/run_before_02-validate-env\.sh\.tmpl)$
+        pass_filenames: false
