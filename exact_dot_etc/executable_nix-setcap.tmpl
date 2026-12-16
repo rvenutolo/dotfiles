@@ -37,6 +37,8 @@ readonly WRAPPER_MODE='755'
 readonly STAMP_MODE='644'
 readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
+# How a self-test whose scratch directory cannot be made reports it.
+readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
 # Self-test fixtures: a target that is listed and installed, one installed but
 # not listed, one listed but gone from the profile, and the file outside the
 # wrapper dir that a stray symlink inside it points at.
@@ -391,7 +393,10 @@ function self_test() {
   local failures=0
   local rc=0
   local output=''
-  self_test_root="$(mktemp --directory)"
+  if ! self_test_root="$(mktemp --directory)"; then
+    log_err "${TMP_DIR_ERROR}"
+    exit 1
+  fi
   local -r root="${self_test_root}"
   local dir
 

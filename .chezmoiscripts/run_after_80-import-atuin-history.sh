@@ -25,6 +25,8 @@ trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}"
 readonly HISTORY_REL='bash/history'
 readonly MARKER_REL='atuin/bash-history-imported'
 readonly SELF_TEST_FLAG='--self-test'
+# How a self-test whose scratch directory cannot be made reports it.
+readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
 readonly EXIT_USAGE=2
 # Level field of an ERROR log line, as the self-test matches it.
 readonly ERROR_FIELD='ERROR '
@@ -132,7 +134,10 @@ function check() {
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
   local failures=0
-  self_test_root="$(mktemp --directory)"
+  if ! self_test_root="$(mktemp --directory)"; then
+    log_err "${TMP_DIR_ERROR}"
+    exit 1
+  fi
   local -r root="${self_test_root}"
   local -r tools="${root}/bin-tools"
   local -r stub="${root}/bin-atuin"

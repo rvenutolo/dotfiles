@@ -30,6 +30,8 @@ trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}"
 readonly PROFILE_SH="${HOME}/.config/profile.sh"
 readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
+# How a self-test whose scratch directory cannot be made reports it.
+readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
 readonly DIGITS='0123456789'
 readonly LOWER='abcdefghijklmnopqrstuvwxyz'
 readonly UPPER='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -921,7 +923,7 @@ function main() {
   trap cleanup EXIT
   if ! tmp_dir="$(mktemp --directory)"; then
     if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
-      log_err 'cannot create a temp directory for the self-test'
+      log_err "${TMP_DIR_ERROR}"
       exit 1
     fi
     log_warn 'cannot create a temp directory; skipping XDG defaults setup'

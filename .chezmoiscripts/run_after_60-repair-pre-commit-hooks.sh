@@ -36,6 +36,8 @@ readonly EXEC_REGEX='^exec /nix/store/[^/]+/bin/pre-commit( .*)$'
 readonly INERT_PREFIX='INSTALL_PYTHON='
 readonly EXIT_USAGE=2
 readonly SELF_TEST_FLAG='--self-test'
+# How a self-test whose scratch directory cannot be made reports it.
+readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
 # A git hook exports variables such as GIT_DIR that redirect git to another
 # repository; inherited here, they would aim the hooks lookup at the wrong
 # repo, so they are unset.
@@ -264,7 +266,10 @@ function check() {
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
   local failures=0
-  self_test_root="$(mktemp --directory)"
+  if ! self_test_root="$(mktemp --directory)"; then
+    log_err "${TMP_DIR_ERROR}"
+    exit 1
+  fi
   local -r root="${self_test_root}"
   # Backups live beside, not inside, the scanned dir, or they would be repaired too.
   local -r dir="${root}/hooks"
