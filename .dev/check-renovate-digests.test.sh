@@ -28,6 +28,8 @@ readonly CHECKER_REL='.dev/check-renovate-digests.sh'
 readonly EXTERNALS_NAME='.chezmoiexternal.toml.tmpl'
 readonly EXIT_OK=0
 readonly EXIT_MISSING=1
+readonly EXIT_CANNOT_RUN=2
+readonly UNREADABLE_MODE='000'
 readonly NO_DIGEST='no digest in url after: '
 readonly TAG_A='# renovate: datasource=github-digest depName=owner/a branch=main'
 readonly TAG_B='# renovate: datasource=github-digest depName=owner/b branch=main'
@@ -100,8 +102,28 @@ function run_checker() {
   err="$(< "${tmp_root}/stderr")"
 }
 
+# @description Count the error lines in checker output: ERR-trap lines and
+# ERROR log lines.
+# @arg $1 checker output
+# @stdout the count
+function count_error_lines() {
+  local -r output="$1"
+  local line
+  local -i count=0
+  while IFS= read -r line; do
+    case "${line}" in
+      'error: line '* | *'] ERROR '*)
+        count+=1
+        ;;
+      *) ;;
+    esac
+  done <<< "${output}"
+  printf '%d\n' "${count}"
+}
+
 # @description Assert the last run's status and that its stderr contains a
-# string and, optionally, not another.
+# string and, optionally, not another. A run that could not check must print
+# exactly one error line.
 # @arg $1 name case name
 # @arg $2 want expected exit status
 # @arg $3 needle text stderr must contain ('' for no check)
@@ -111,11 +133,15 @@ function expect() {
   local -r want="$2"
   local -r needle="$3"
   local -r unwanted="${4:-}"
-  if ((status == want)) && [[ "${err}" == *"${needle}"* ]] \
+  local -i error_lines=1
+  if ((want == EXIT_CANNOT_RUN)); then
+    error_lines="$(count_error_lines "${err}")"
+  fi
+  if ((status == want && error_lines == 1)) && [[ "${err}" == *"${needle}"* ]] \
     && [[ -z "${unwanted}" || "${err}" != *"${unwanted}"* ]]; then
     report "${name}" 0 ''
   else
-    report "${name}" 1 "status=${status} want=${want} err=${err}"
+    report "${name}" 1 "status=${status} want=${want} error_lines=${error_lines} err=${err}"
   fi
 }
 
@@ -166,11 +192,24 @@ function main() {
   tree="${tmp_root}/absent"
   make_tree "${tree}"
   run_checker "${tree}" "${tree}"
-  if ((status != EXIT_OK)) && [[ "${err}" == *"${EXTERNALS_NAME}"* ]]; then
-    report 'missing externals file exits non-zero' 0 ''
-  else
-    report 'missing externals file exits non-zero' 1 "status=${status} err=${err}"
-  fi
+  expect 'missing externals file exits non-zero' "${EXIT_CANNOT_RUN}" "${EXTERNALS_NAME}"
+
+  tree="${tmp_root}/unreadable"
+  write_externals "${tree}" "${TAG_A}" "['a']" "${URL_A}"
+  chmod "${UNREADABLE_MODE}" -- "${tree}/${EXTERNALS_NAME}"
+  run_checker "${tree}" "${tree}"
+  expect 'unreadable externals file exits non-zero' "${EXIT_CANNOT_RUN}" "${EXTERNALS_NAME}"
+
+  tree="${tmp_root}/empty"
+  make_tree "${tree}"
+  : > "${tree}/${EXTERNALS_NAME}"
+  run_checker "${tree}" "${tree}"
+  expect 'empty externals file exits non-zero' "${EXIT_CANNOT_RUN}" "${EXTERNALS_NAME}"
+
+  tree="${tmp_root}/untagged-only"
+  write_externals "${tree}" "['untagged']" "${URL_B}"
+  run_checker "${tree}" "${tree}"
+  expect 'externals file with no tagged entry exits non-zero' "${EXIT_CANNOT_RUN}" "${EXTERNALS_NAME}"
 
   printf '%d passed, %d failed\n' "${passed}" "${failed}"
   if ((failed != 0)); then
