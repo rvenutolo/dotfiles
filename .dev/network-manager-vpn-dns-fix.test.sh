@@ -56,6 +56,7 @@ status=0
 err=''
 writes=''
 reads=0
+tmp_left=''
 
 # @description Write one timestamped, levelled line to stderr.
 # @arg $1 level
@@ -153,7 +154,7 @@ function render() {
 # @arg $2 with_resolvectl "true" to put the stub resolvectl on PATH
 # @arg $@ args dispatcher arguments, then `--`, then one listing per read (the
 #   last repeats)
-# @set status, err, writes, reads
+# @set status, err, writes, reads, tmp_left (a temp entry left behind, if any)
 function run_script() {
   local -r script="$1"
   local -r with_resolvectl="$2"
@@ -166,7 +167,7 @@ function run_script() {
   shift
   case_count+=1
   local -r dir="${tmp_root}/case-${case_count}"
-  mkdir --parents -- "${dir}/listings"
+  mkdir --parents -- "${dir}/listings" "${dir}/tmp"
   local -i index=0
   local listing
   for listing in "$@"; do
@@ -180,11 +181,12 @@ function run_script() {
     path="${tmp_root}/bin:${path}"
   fi
   status=0
-  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" \
+  env --ignore-environment "PATH=${path}" "STUB_DIR=${dir}" "TMPDIR=${dir}/tmp" \
     "${BASH}" "${script}" "${args[@]}" < /dev/null > /dev/null 2> "${dir}/stderr" || status=$?
   err="$(< "${dir}/stderr")"
   writes="$(< "${dir}/writes")"
   reads="$(< "${dir}/reads")"
+  tmp_left="$(find "${dir}/tmp" -mindepth 1 -print -quit)"
 }
 
 # @description Print the resolvectl writes expected for a rewrite to a domain
@@ -260,6 +262,8 @@ printf "%s\n" "$*" >> "${STUB_DIR}/writes"'
   report 'catch-all pushed: replaced by the work domains, search domain kept' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
     "status=${status} writes=${writes} err=${err}"
+  report 'catch-all pushed: no temp files left' "$([[ -z "${tmp_left}" ]] && printf '%s' 'true')" \
+    "temp entry left: ${tmp_left}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'vpn-up' -- "${pushed}"
   report 'vpn-up action: rewritten' \
