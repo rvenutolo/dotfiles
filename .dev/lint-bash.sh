@@ -1,50 +1,174 @@
 #!/usr/bin/env bash
 
-# @description Lint bash content: shellcheck + shfmt over plain scripts and the
-# rendered output of chezmoi *.sh.tmpl scripts. With no args, lints every
-# git-tracked bash file in the repo; with args, lints only the given files.
-# Must be run from the repo root.
-# @arg $@ optional file paths; defaults to all git-tracked bash files
+# @description Lint shell files with shellcheck and shfmt. A file is a shell
+# file when its first line is a bash or POSIX sh shebang; a chezmoi template
+# (`*.tmpl`) is rendered first and judged by its rendered first line. chezmoi
+# `symlink_` sources hold a link target, not a script, and are skipped. Under
+# CI=true a template that calls the `decrypt` template function is skipped with
+# a warning, because CI has no age identity to render it.
+# Runs from the lint-bash pre-commit hook, which passes every staged text file,
+# and by hand with no arguments to lint the whole repository.
+# @arg $@ optional file paths; with none, every git-tracked file is considered
+# @stderr linter output, one `lint failed: <file>` per failing file, and the
+# warnings and errors above
+# @exitcode 0 every shell file passed, or none was among the given files
+# @exitcode 1 one or more files failed shellcheck or shfmt
+# @exitcode 2 could not run: git failed, a file could not be read or rendered,
+# or no shell file is tracked
 
 set -Eeuo pipefail
 IFS=$'\n\t'
 trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
+readonly REPO_ROOT
+readonly EXIT_LINT_FAILED=1
+readonly EXIT_CANNOT_RUN=2
+readonly SHEBANGS=('#!/usr/bin/env bash' '#!/bin/bash' '#!/usr/bin/env sh' '#!/bin/sh')
+# chezmoi's decrypt template function, piped into or called at the start of an
+# action; a script's own `age --decrypt` does not match.
+readonly DECRYPT_CALL='(\||\{\{-?|\()\s*decrypt\b'
 readonly SHFMT_ARGS=(--indent 2 --case-indent --binary-next-line --space-redirects)
 
-# @description Lint one file, rendering it first if it is a chezmoi template.
-# @arg $1 path to a .sh/.bash/.sh.tmpl file
-function lint_file() {
+TMP_DIR=''
+FIRST_LINE=''
+declare -i FAILURES=0
+declare -i LINTED=0
+
+function log() { printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2; }
+function log_warn() { log WARN "$*"; }
+function log_err() { log ERROR "$*"; }
+
+function cleanup() {
+  if [[ -n "${TMP_DIR}" ]]; then
+    rm --recursive --force -- "${TMP_DIR}"
+  fi
+}
+
+# @description Succeed when the line is one of SHEBANGS.
+# @arg $1 line first line of a file
+function is_shell_shebang() {
+  local -r line="$1"
+  local shebang
+  for shebang in "${SHEBANGS[@]}"; do
+    if [[ "${line}" == "${shebang}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# @description Read the first line of a file into FIRST_LINE, dropping NUL
+# bytes so a binary file reads without a warning. Exits 2 when the file cannot
+# be read.
+# @arg $1 file path to read
+function read_first_line() {
   local -r file="$1"
-  local rendered
+  FIRST_LINE="$(head --lines=1 -- "${file}" | tr --delete '\000')" || {
+    log_err "cannot read ${file}"
+    exit "${EXIT_CANNOT_RUN}"
+  }
+}
+
+# @description Run shellcheck and shfmt on one file and count a failure.
+# @arg $1 name path reported to the user
+# @arg $2 content path holding the content to lint: the file itself, or its
+# rendered copy for a template
+function lint_content() {
+  local -r name="$1"
+  local -r content="$2"
+  local -i failed=0
+  if [[ "${content}" == "${name}" ]]; then
+    shellcheck -- "${name}" || failed=1
+    shfmt --list "${SHFMT_ARGS[@]}" --diff -- "${name}" || failed=1
+  else
+    # Rendered copies go through stdin, so shfmt reports the source name.
+    shellcheck - < "${content}" || failed=1
+    shfmt "${SHFMT_ARGS[@]}" --filename "${name}" --diff < "${content}" || failed=1
+  fi
+  LINTED+=1
+  if ((failed != 0)); then
+    log_err "lint failed: ${name}"
+    FAILURES+=1
+  fi
+}
+
+# @description Lint one file if it is a shell file, rendering a template first.
+# @arg $1 file path to consider
+function consider() {
+  local -r file="$1"
+  local -r rendered="${TMP_DIR}/rendered"
+  local -i status=0
+  if [[ "${file##*/}" == symlink_* ]]; then
+    return
+  fi
   case "${file}" in
-    *.sh.tmpl)
-      rendered="$(chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < "${file}")"
-      shellcheck --shell=bash - <<< "${rendered}"
-      shfmt "${SHFMT_ARGS[@]}" --diff - <<< "${rendered}"
+    *.tmpl)
+      # Render only templates that mention a shebang: rendering the rest would
+      # decrypt secrets and call the GitHub API for nothing.
+      grep --quiet --fixed-strings "${SHEBANGS[@]/#/--regexp=}" -- "${file}" || status=$?
+      case "${status}" in
+        0) ;;
+        1) return ;;
+        *)
+          log_err "cannot read ${file}"
+          exit "${EXIT_CANNOT_RUN}"
+          ;;
+      esac
+      if [[ "${CI:-}" == 'true' ]] && grep --quiet --perl-regexp "${DECRYPT_CALL}" -- "${file}"; then
+        log_warn "skipped ${file}: CI has no age identity to render it"
+        return
+      fi
+      chezmoi execute-template --source "${REPO_ROOT}" < "${file}" > "${rendered}" || {
+        log_err "cannot render ${file}"
+        exit "${EXIT_CANNOT_RUN}"
+      }
+      read_first_line "${rendered}"
+      if is_shell_shebang "${FIRST_LINE}"; then
+        lint_content "${file}" "${rendered}"
+      fi
       ;;
     *)
-      shellcheck "${file}"
-      shfmt --list "${SHFMT_ARGS[@]}" --diff "${file}"
+      read_first_line "${file}"
+      if is_shell_shebang "${FIRST_LINE}"; then
+        lint_content "${file}" "${file}"
+      fi
       ;;
   esac
 }
 
+# @description Lint the given files, or every git-tracked file when none are
+# given, and exit with the outcome.
+# @arg $@ optional file paths
 function main() {
   local -a files
   local file
+  trap cleanup EXIT
+  TMP_DIR="$(mktemp --directory)"
   if (($# > 0)); then
     files=("$@")
   else
-    mapfile -t files < <(git ls-files -- '*.sh' '*.bash' '*.sh.tmpl')
+    cd -- "${REPO_ROOT}"
+    git ls-files -z > "${TMP_DIR}/files" || {
+      log_err 'git ls-files failed'
+      exit "${EXIT_CANNOT_RUN}"
+    }
+    mapfile -d '' -t files < "${TMP_DIR}/files"
   fi
   for file in "${files[@]}"; do
-    # chezmoi symlink_ sources contain a link target path, not bash — skip.
-    if [[ "${file##*/}" == symlink_* ]]; then
-      continue
-    fi
-    lint_file "${file}"
+    consider "${file}"
   done
+  if (($# == 0 && LINTED == 0)); then
+    log_err 'no tracked shell file found'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
+  if ((FAILURES != 0)); then
+    exit "${EXIT_LINT_FAILED}"
+  fi
 }
 
 main "$@"
