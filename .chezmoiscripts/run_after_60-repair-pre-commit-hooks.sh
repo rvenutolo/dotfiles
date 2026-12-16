@@ -47,13 +47,14 @@ readonly -a CLEAN_GIT=(
 )
 # Self-test fixtures: the hook every fixture repo holds, a hook that sorts
 # before it, their mode, a mode without write permission, the shebang a
-# repaired bash hook starts with, and how log writes the WARN level.
+# repaired bash hook starts with, and how log writes the WARN and ERROR levels.
 readonly FIXTURE_HOOK='pre-commit'
 readonly BLOCKING_HOOK='commit-msg'
 readonly FIXTURE_MODE='755'
 readonly READ_ONLY_MODE='555'
 readonly REPAIRED_BASH_SHEBANG='#!/usr/bin/env bash'
 readonly WARN_FIELD='WARN  '
+readonly ERROR_FIELD='ERROR '
 
 # Temp file of a hook rewrite in progress, removed by the EXIT trap.
 tmp_file=''
@@ -479,6 +480,17 @@ function self_test() {
     ok='true'
   fi
   check 'failed temp file removal warns and does not fail' "${ok}"
+
+  rc=0
+  TMPDIR="${root}/does-not-exist" bash -- "${script}" "${SELF_TEST_FLAG}" > /dev/null 2> "${e2e}/no-tmp.stderr" \
+    || rc=$?
+  ok='false'
+  if ((rc == 1)) && [[ "$(grep --count --fixed-strings -- "${ERROR_FIELD}" "${e2e}/no-tmp.stderr")" == '1' ]] \
+    && grep --quiet --fixed-strings -- "${ERROR_FIELD}${TMP_DIR_ERROR}" "${e2e}/no-tmp.stderr" \
+    && ! grep --quiet --fixed-strings -- 'error: line' "${e2e}/no-tmp.stderr"; then
+    ok='true'
+  fi
+  check 'self-test with an unwritable TMPDIR: exit 1 with one ERROR line and no ERR trap line' "${ok}"
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"

@@ -212,6 +212,13 @@ STUB
   check 'failed import through main: exit 1 with one ERROR line and no ERR trap line' \
     "$([[ "${rc}" -eq 1 && "${output}" == *"${ERROR_FIELD}atuin history import: importing"*'failed'
       && "${output}" != *$'\n'* && "${output}" != *'error: line'* ]] && printf 'true')"
+  rc=0
+  output="$(TMPDIR="${root}/does-not-exist" "${BASH}" -- "${script_path}" "${SELF_TEST_FLAG}" 2>&1)" || rc=$?
+  check 'self-test with an unwritable TMPDIR: exit 1 with one ERROR line and no ERR trap line' \
+    "$([[ "${rc}" -eq 1 && "${output}" == *"${ERROR_FIELD}${TMP_DIR_ERROR}"*
+      && "${output}" != *"${ERROR_FIELD}"*"${ERROR_FIELD}"* && "${output}" != *'error: line'* ]] \
+      && printf 'true')"
+
   local -r interactive="${script_path%/*}/../dot_config/exact_bash/interactive.bash"
   local -r histfile_line="export HISTFILE=\"\${XDG_STATE_HOME}/${HISTORY_REL}\""
   check 'HISTFILE matches interactive.bash' \

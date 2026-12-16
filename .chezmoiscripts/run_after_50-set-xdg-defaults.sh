@@ -884,11 +884,15 @@ PROFILE
     failures=$((failures + 1))
   fi
   e2e_rc=0
-  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" "${SELF_TEST_FLAG}" > /dev/null 2>&1 || e2e_rc=$?
-  if ((e2e_rc == 1)); then
-    printf 'ok   self-test fails with an unwritable TMPDIR\n'
+  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" "${SELF_TEST_FLAG}" > /dev/null \
+    2> "${e2e_dir}/no-tmp/self-test.stderr" || e2e_rc=$?
+  if ((e2e_rc == 1)) \
+    && [[ "$(grep --count --fixed-strings -- 'ERROR ' "${e2e_dir}/no-tmp/self-test.stderr")" == '1' ]] \
+    && grep --quiet --fixed-strings -- "ERROR ${TMP_DIR_ERROR}" "${e2e_dir}/no-tmp/self-test.stderr" \
+    && ! grep --quiet --fixed-strings -- 'error: line' "${e2e_dir}/no-tmp/self-test.stderr"; then
+    printf 'ok   self-test fails with an unwritable TMPDIR with one ERROR line\n'
   else
-    printf 'FAIL self-test fails with an unwritable TMPDIR\n  exit: %s\n' "${e2e_rc}"
+    printf 'FAIL self-test fails with an unwritable TMPDIR with one ERROR line\n  exit: %s\n' "${e2e_rc}"
     failures=$((failures + 1))
   fi
 
