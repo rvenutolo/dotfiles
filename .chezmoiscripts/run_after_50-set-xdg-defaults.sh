@@ -11,7 +11,8 @@
 # rest of this script's environment is not polluted by profile.sh side effects.
 #
 # A missing variable, an unmapped binary, or an absent .desktop file logs a
-# WARN and skips that role. This script must never fail an apply over a
+# WARN and skips that role; a temp file that cannot be written logs a WARN and
+# skips the step that needs it. This script must never fail an apply over a
 # cosmetic default.
 #
 # Runs with no arguments from chezmoi; --self-test runs the built-in suite
@@ -263,12 +264,19 @@ function desktop_exists() {
 
 # @description Pick the first candidate .desktop id that exists on this host.
 # @arg $1 value The raw program value.
-# @stdout The winning "<id>.desktop", or nothing when no candidate exists.
+# @stdout The winning "<id>.desktop", or nothing when no candidate exists or
+# the candidate list cannot be written.
+# @stderr A WARN when the candidate list cannot be written.
 function resolve_desktop() {
   local -r value="$1"
   local -r candidates="${tmp_dir}/candidates"
   local candidate
-  desktop_for_bin "${value}" > "${candidates}"
+  # desktop_for_bin only prints, so a failure here is the write: an
+  # unwritable temp directory or a full disk.
+  if ! desktop_for_bin "${value}" > "${candidates}"; then
+    log_warn "cannot list .desktop candidates for '${value}': cannot write ${candidates}"
+    return 0
+  fi
   while IFS= read -r candidate; do
     [[ -n "${candidate}" ]] || continue
     if desktop_exists "${candidate}"; then
@@ -351,6 +359,10 @@ function scan_stale_handlers() {
   local id
   local -i grep_status=0
   local stale=0
+  if ! : > "${ids}"; then
+    log_warn "cannot scan ${file} for stale handlers: cannot write ${ids}"
+    return 0
+  fi
   grep --only-matching --extended-regexp "[${UPPER}${LOWER}${DIGITS}._+-]+\.desktop" -- "${file}" \
     > "${ids}" || grep_status=$?
   # grep exits 1 when the file names no .desktop id, which is not an error.
@@ -358,7 +370,10 @@ function scan_stale_handlers() {
     log_warn "cannot scan ${file} for stale handlers"
     return 0
   fi
-  sort --unique --output="${ids}" -- "${ids}"
+  if ! sort --unique --output="${ids}" -- "${ids}"; then
+    log_warn "cannot scan ${file} for stale handlers: cannot sort ${ids}"
+    return 0
+  fi
   while IFS= read -r id; do
     [[ -n "${id}" ]] || continue
     if ! desktop_exists "${id}"; then
@@ -836,10 +851,17 @@ function validate_args() {
 
 # @description Set the XDG default handlers, or run the self-test.
 # @arg $1 mode Optional --self-test.
-# @exitcode 0 on success or any skip, 1 when the self-test fails.
+# @exitcode 0 on success or any skip, 1 when the self-test fails or cannot run.
 function main() {
   trap cleanup EXIT
-  tmp_dir="$(mktemp --directory)"
+  if ! tmp_dir="$(mktemp --directory)"; then
+    if [[ "${1:-}" == '--self-test' ]]; then
+      log_err 'cannot create a temp directory for the self-test'
+      exit 1
+    fi
+    log_warn 'cannot create a temp directory; skipping XDG defaults setup'
+    exit 0
+  fi
   if [[ "${1:-}" == '--self-test' ]]; then
     self_test
   fi
