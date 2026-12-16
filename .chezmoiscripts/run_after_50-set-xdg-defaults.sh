@@ -321,6 +321,41 @@ function assert_stdout() {
   return 1
 }
 
+# @description Build a stub home for running this script end to end: a
+# profile.sh that sets every source variable, a firefox .desktop, and
+# xdg-mime / xdg-settings stubs that append each call to ${dir}/calls.
+# @arg $1 dir Empty directory to build in.
+function make_stub_home() {
+  local -r dir="$1"
+  mkdir --parents -- "${dir}/home/.config" "${dir}/home/.local/share/applications" "${dir}/bin"
+  printf '%s\n' 'BROWSER=firefox' 'TERMINAL=kitty' 'FILE_MANAGER=dolphin' 'VISUAL=kate' \
+    > "${dir}/home/.config/profile.sh"
+  : > "${dir}/home/.local/share/applications/firefox.desktop"
+  local stub
+  for stub in 'xdg-mime' 'xdg-settings'; do
+    # shellcheck disable=SC2016 # the stub expands these itself, at run time
+    printf '#!/bin/sh\nprintf "%%s %%s\\n" "${0##*/}" "$*" >> "${STUB_CALLS}"\n' > "${dir}/bin/${stub}"
+    chmod +x -- "${dir}/bin/${stub}"
+  done
+}
+
+# @description Run this script in a child process against a stub home built by
+# make_stub_home, with the stubs first on PATH so nothing real is changed.
+# @arg $1 dir Directory holding the stub home.
+# @arg $2 script Path of this script.
+# @arg $@ args Arguments for the script.
+# @stdout The script's stdout.
+# @stderr The script's stderr.
+# @exitcode The script's exit status.
+function run_script() {
+  local -r dir="$1"
+  local -r script="$2"
+  shift 2
+  # PATH puts the xdg-mime and xdg-settings stubs ahead of the real ones.
+  env --unset=XDG_DATA_DIRS HOME="${dir}/home" XDG_CONFIG_HOME="${dir}/home/.config" \
+    STUB_CALLS="${dir}/calls" PATH="${dir}/bin:${PATH}" bash -- "${script}" "$@"
+}
+
 # @description Run the built-in test suite. No system state is touched.
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
@@ -576,6 +611,36 @@ FIXTURE
   PATH="${saved_path}"
   XDG_SETTINGS_TIMEOUT_SECS="${saved_timeout}"
   rmdir "${stub_dir}"
+
+  # End to end through the real entry point, against a stub home.
+  local script e2e_dir e2e_rc
+  script="$(realpath -- "${BASH_SOURCE[0]}")"
+  readonly script
+  e2e_dir="$(mktemp --directory)"
+  readonly e2e_dir
+  make_stub_home "${e2e_dir}/control"
+  e2e_rc=0
+  run_script "${e2e_dir}/control" "${script}" > /dev/null 2>&1 || e2e_rc=$?
+  if ((e2e_rc == 0)) && grep --quiet --fixed-strings --line-regexp \
+    'xdg-mime default firefox.desktop application/xhtml+xml text/html x-scheme-handler/http x-scheme-handler/https' \
+    -- "${e2e_dir}/control/calls"; then
+    printf 'ok   no argument applies the defaults\n'
+  else
+    printf 'FAIL no argument applies the defaults\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
+  make_stub_home "${e2e_dir}/bad-arg"
+  e2e_rc=0
+  run_script "${e2e_dir}/bad-arg" "${script}" --selftest > /dev/null 2> "${e2e_dir}/bad-arg/stderr" || e2e_rc=$?
+  if ((e2e_rc == 2)) && [[ ! -e "${e2e_dir}/bad-arg/calls" ]] \
+    && [[ "$(wc --lines < "${e2e_dir}/bad-arg/stderr")" == '1' ]] \
+    && grep --quiet --fixed-strings 'usage: ' -- "${e2e_dir}/bad-arg/stderr"; then
+    printf 'ok   unknown argument exits 2 without applying\n'
+  else
+    printf 'FAIL unknown argument exits 2 without applying\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
+  rm --recursive --force -- "${e2e_dir:?}"
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
