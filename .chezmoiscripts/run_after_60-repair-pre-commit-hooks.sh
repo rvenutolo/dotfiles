@@ -34,6 +34,8 @@ readonly -a CLEAN_GIT=(
   env --unset=GIT_DIR --unset=GIT_WORK_TREE --unset=GIT_INDEX_FILE
   --unset=GIT_OBJECT_DIRECTORY --unset=GIT_COMMON_DIR --unset=GIT_PREFIX git
 )
+# Temp file of a hook rewrite in progress, removed by the EXIT trap.
+tmp_file=''
 
 # @description Log a timestamped message to stderr.
 # @arg $1 level Severity label (INFO, WARN, ERROR).
@@ -45,16 +47,29 @@ function log::info() { log 'INFO' "$*"; }
 function log::warn() { log 'WARN' "$*"; }
 function log::err() { log 'ERROR' "$*"; }
 
-# @description Rewrite one hook in place, keeping its mode. Leaves a file
-# pre-commit did not generate (no marker on line 2), and a hook already free of
-# store paths, untouched. A generated hook with any other store reference is
-# left unmodified with a WARN.
+# @description Remove a hook rewrite's temp file, if one is left.
+# @noargs
+function cleanup() {
+  if [[ -n "${tmp_file}" ]]; then
+    rm --force -- "${tmp_file}"
+  fi
+}
+
+# @description Rewrite one hook through a temp file beside it, keeping its
+# mode. Leaves a file pre-commit did not generate (no marker on line 2), and a
+# hook already free of store paths, untouched. A generated hook with any other
+# store reference, a symlinked hook, and a hook that cannot be read or replaced
+# are left unmodified with a WARN.
 # @arg $1 hook Path to a hook file.
+# @set tmp_file Path of the temp file while a rewrite is in progress.
 # @exitcode 0 always.
 function repair_hook() {
   local -r hook="$1"
   local -a lines=()
-  mapfile -t lines < "${hook}"
+  if ! mapfile -t lines 2> /dev/null < "${hook}"; then
+    log::warn "${hook}: cannot read; left unchanged"
+    return 0
+  fi
   if ((${#lines[@]} < 2)) || [[ "${lines[1]}" != "${MARKER}" ]]; then
     return 0
   fi
@@ -75,11 +90,39 @@ function repair_hook() {
     fi
     rewritten+=("${line}")
   done
-  if [[ "${changed}" == 'true' ]]; then
-    # Redirecting into the existing file keeps its executable mode.
-    printf '%s\n' "${rewritten[@]}" > "${hook}"
-    log::info "pre-commit hooks: rewrote ${hook} to resolve bash and pre-commit on PATH"
+  if [[ "${changed}" == 'false' ]]; then
+    return 0
   fi
+  # A rename over a symlink would replace the link with a regular file.
+  if [[ -L "${hook}" ]]; then
+    log::warn "${hook}: symlinked hook; left unchanged"
+    return 0
+  fi
+  if [[ ! -w "${hook}" ]]; then
+    log::warn "${hook}: not writable; left unchanged"
+    return 0
+  fi
+  local mode
+  if ! mode="$(stat --format='%a' -- "${hook}")"; then
+    log::warn "${hook}: cannot read its mode; left unchanged"
+    return 0
+  fi
+  readonly mode
+  # In the hook's own directory, so the mv is a rename.
+  if ! tmp_file="$(mktemp --tmpdir="${hook%/*}" 2> /dev/null)"; then
+    tmp_file=''
+    log::warn "${hook}: cannot create a temp file beside it; left unchanged"
+    return 0
+  fi
+  if ! { printf '%s\n' "${rewritten[@]}" > "${tmp_file}" && chmod -- "${mode}" "${tmp_file}" \
+    && mv -- "${tmp_file}" "${hook}"; }; then
+    rm --force -- "${tmp_file}"
+    tmp_file=''
+    log::warn "${hook}: cannot replace; left unchanged"
+    return 0
+  fi
+  tmp_file=''
+  log::info "pre-commit hooks: rewrote ${hook} to resolve bash and pre-commit on PATH"
 }
 
 # @description Repair every hook file in a hooks directory, skipping samples.
@@ -274,6 +317,7 @@ function validate_args() {
 }
 
 function main() {
+  trap cleanup EXIT
   if [[ "${1:-}" == '--self-test' ]]; then
     self_test
     exit $?
