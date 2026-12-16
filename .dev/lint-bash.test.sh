@@ -32,6 +32,10 @@ readonly BASH_SHEBANG='#!/usr/bin/env bash'
 readonly FAIL_MARKER='LINT_FAIL'
 # The stub chezmoi appends this line, so a linted template proves it was rendered.
 readonly RENDER_MARKER='# RENDERED'
+# The stub chezmoi writes the first to stderr on every successful render, the
+# second when a render fails.
+readonly RENDER_NOISE='stub render advisory'
+readonly RENDER_ERROR='stub render error detail'
 
 TMP_ROOT=''
 REPO=''
@@ -70,7 +74,9 @@ function report() {
 # appends `<tool> <id>` to TMP_ROOT/linted, where id is the fixture's `# ID:`
 # value with ` rendered` added when the content carries RENDER_MARKER. It
 # exits 1 when the content contains FAIL_MARKER. The stub chezmoi drops lines
-# that are a whole `{{ ... }}` action and appends RENDER_MARKER.
+# that are a whole `{{ ... }}` action and appends RENDER_MARKER; it writes
+# RENDER_NOISE to stderr on success, and RENDER_ERROR and exits 1 when the
+# content contains RENDER_BREAKS.
 # @noargs
 function write_stubs() {
   local tool
@@ -103,8 +109,10 @@ if [[ "\$1" != 'execute-template' ]]; then
 fi
 content="\$(cat)"
 if [[ "\${content}" == *'RENDER_BREAKS'* ]]; then
+  printf '%s\n' '${RENDER_ERROR}' >&2
   exit 1
 fi
+printf '%s\n' '${RENDER_NOISE}' >&2
 sed '/^{{.*}}\$/d' <<< "\${content}"
 printf '%s\n' '${RENDER_MARKER}'
 STUB
@@ -211,6 +219,11 @@ function main() {
   run_lint
   expect 'tmpl without .sh is rendered and linted' "${EXIT_OK}" \
     $'shellcheck setup rendered\nshfmt setup rendered' ''
+  if [[ "${ERR}" != *"${RENDER_NOISE}"* ]]; then
+    report 'stderr of a successful render is not shown' 0 ''
+  else
+    report 'stderr of a successful render is not shown' 1 "err=${ERR}"
+  fi
 
   new_repo symlink init
   add_fixture 'symlink_dot_link' "${BASH_SHEBANG}"$'\n# ID: link\n'"${FAIL_MARKER}"
@@ -260,6 +273,11 @@ function main() {
   add_fixture 'run_once_x.tmpl' "${BASH_SHEBANG}"$'\n# ID: x\nRENDER_BREAKS'
   run_lint
   expect 'template render failure exits 2' "${EXIT_CANNOT_RUN}" '' ''
+  if [[ "${ERR}" == *"${RENDER_ERROR}"* && "${ERR}" == *'run_once_x.tmpl'* ]]; then
+    report 'render failure shows chezmoi stderr and names the file' 0 ''
+  else
+    report 'render failure shows chezmoi stderr and names the file' 1 "err=${ERR}"
+  fi
 
   new_repo args init
   add_fixture 'bin/tool' "${BASH_SHEBANG}"$'\n# ID: tool'

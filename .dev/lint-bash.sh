@@ -6,8 +6,8 @@
 # `symlink_` sources hold a link target, not a script, and are skipped. Under
 # CI=true a template that calls the `decrypt` template function is skipped with
 # a warning, because CI has no age identity to render it.
-# Runs from the lint-bash pre-commit hook, which passes every staged text file,
-# and by hand with no arguments to lint the whole repository.
+# Runs with no arguments, linting the whole repository, from the lint-bash
+# pre-commit hook and by hand (`just lint`); file arguments lint just those.
 # @arg $@ optional file paths; with none, every git-tracked file is considered
 # @stderr linter output, one `lint failed: <file>` per failing file, and the
 # warnings and errors above
@@ -107,6 +107,7 @@ function lint_content() {
 function consider() {
   local -r file="$1"
   local -r rendered="${TMP_DIR}/rendered"
+  local -r render_err="${TMP_DIR}/render-err"
   local -i status=0
   if [[ "${file##*/}" == symlink_* ]]; then
     return
@@ -128,7 +129,10 @@ function consider() {
         log_warn "skipped ${file}: CI has no age identity to render it"
         return
       fi
-      chezmoi execute-template --source "${REPO_ROOT}" < "${file}" > "${rendered}" || {
+      # chezmoi's stderr is shown only on failure: a successful decrypting
+      # render prints age's advisory warning, which is noise here.
+      chezmoi execute-template --source "${REPO_ROOT}" < "${file}" > "${rendered}" 2> "${render_err}" || {
+        cat -- "${render_err}" >&2
         log_err "cannot render ${file}"
         exit "${EXIT_CANNOT_RUN}"
       }

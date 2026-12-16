@@ -44,24 +44,9 @@ jobs:
         # shellcheck is on PATH; without it, it skips them and still exits 0.
         # ubuntu-latest preinstalls it — assert that rather than rely on it
         # silently, so a runner-image change fails loudly instead of quietly
-        # dropping lint coverage. (The shellcheck-py hook ships its own binary,
-        # so nothing else here depends on the system one.)
+        # dropping lint coverage. (The lint-bash hook installs its own pinned
+        # shellcheck, so nothing else here depends on the system one.)
         run: shellcheck --version
-      - name: Install shfmt (needed by the render-lint-sh-tmpl hook)
-        env:
-          # Renovate bumps the version and the sha256 of
-          # shfmt_${SHFMT_VERSION}_linux_amd64 together, so the download stays
-          # verified. The sha256 line must stay directly under the version line.
-          # renovate: datasource=github-release-attachments depName=mvdan/sh
-          SHFMT_VERSION: v3.15.0
-          SHFMT_SHA256: f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41
-        # A released binary rather than `go install`, which compiled shfmt from
-        # source on every run (~12s) to obtain a tool upstream already ships.
-        run: |
-          curl --disable --fail --silent --location --show-error --output /tmp/shfmt \
-            "https://github.com/mvdan/sh/releases/download/${SHFMT_VERSION}/shfmt_${SHFMT_VERSION}_linux_amd64"
-          echo "${SHFMT_SHA256}  /tmp/shfmt" | sha256sum --check --strict
-          install --mode=0755 /tmp/shfmt "$HOME/.local/bin/shfmt"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: setup-python
         with:
