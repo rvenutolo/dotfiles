@@ -103,6 +103,7 @@ function main() {
   printf 'signingKey = {{ .chezmoi.homeDir }}/{{ .paths.key }}\n' | make_fixture 'encrypted_clean.tmpl'
   printf 'value = %s\nkey = {{ env "SOME_VAR" }}\n' "${PLAINTEXT_MARKER}" | make_fixture 'encrypted_bare.tmpl'
   printf 'key = %s{{ (env "SOME_VAR") | trim }}\n' "${PLAINTEXT_MARKER}" | make_fixture 'encrypted_nested.tmpl.age'
+  printf 'a = 1\nkey = {{ env "SOME_VAR" }}' | make_fixture 'encrypted_unterminated.tmpl'
   printf 'not ciphertext\n' > "${TMP_ROOT}/fx/encrypted_garbage.tmpl"
 
   run_checker '-' encrypted_clean.tmpl
@@ -113,6 +114,9 @@ function main() {
 
   run_checker '-' encrypted_nested.tmpl.age
   expect 'nested env call fails' 1 'encrypted_nested.tmpl.age:1'
+
+  run_checker '-' encrypted_unterminated.tmpl
+  expect 'env call on an unterminated last line fails' 1 'encrypted_unterminated.tmpl:2'
 
   run_checker '-' encrypted_clean.tmpl encrypted_bare.tmpl
   expect 'one bad file among good ones fails' 1 'encrypted_bare.tmpl:2'
