@@ -58,7 +58,12 @@ function log_err() {
 # @description Search /etc for links to every file in the script's directory.
 # @noargs
 # @stdout The FILE/LINK table find-symlinks prints.
+# @exitcode 1 find-symlinks is not on PATH.
 function main() {
+  if ! command -v find-symlinks > /dev/null 2>&1; then
+    log_err 'find-symlinks not found on PATH; it comes from the personal scripts repo'
+    exit 1
+  fi
   find-symlinks --dir '/etc' "${SCRIPT_DIR}"/*
 }
 
