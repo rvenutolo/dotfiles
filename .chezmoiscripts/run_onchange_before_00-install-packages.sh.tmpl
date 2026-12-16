@@ -12,42 +12,97 @@
 {{- $isArch := or (eq $osId "arch") (has "arch" $osIdLike) -}}
 #!/usr/bin/env bash
 
-set -Eeuo pipefail
-IFS=$'\n\t'
-trap 'printf "error: line %s (exit %d): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+# Upgrade the system and install the packages the other bootstrap scripts need
+# (age, curl, git, jq, and an OpenSSH client) with the distro's package manager,
+# unattended.
+#
+# Runs from chezmoi apply (run_onchange_before_ prefix) before any file lands,
+# whenever the rendered script changes.
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
 function log() {
-  printf '\033[0;32m[%s %s] %s\033[0m\n' "$(date +%T)" "${0##*/}" "$*" >&2
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+{{ if or $isDebian $isFedora $isArch -}}
+{{- /* The unknown-distro rendering only exits, and shellcheck flags every
+  function a script that always exits never calls (SC2329), so it omits the
+  two helpers it does not use. */ -}}
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+{{ end -}}
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
 }
 
 {{ if $isDebian -}}
+# @description Upgrade the system and install the bootstrap packages with apt-get.
+# @noargs
 function main() {
-  log 'Updating packages with apt'
-  sudo apt update
-  sudo apt upgrade --yes
-  sudo apt install --yes age curl git jq openssh-client
+  log_info 'Updating packages with apt-get'
+  sudo apt-get update
+  sudo apt-get upgrade --yes
+  sudo apt-get install --yes age curl git jq openssh-client
 }
 {{ else if $isFedora -}}
+# @description Upgrade the system and install the bootstrap packages with dnf.
+# @noargs
 function main() {
-  log 'Updating packages with dnf'
-  sudo dnf upgrade
+  log_info 'Updating packages with dnf'
+  sudo dnf upgrade --assumeyes
   sudo dnf install --assumeyes age curl git jq openssh
 }
 {{ else if $isArch -}}
+# @description Upgrade the system and install the bootstrap packages with pacman.
+# @noargs
 function main() {
-  log 'Updating packages with pacman'
-  sudo pacman --sync --refresh --sysupgrade
-  sudo pacman --sync --refresh --needed --noconfirm age curl git jq openssh
+  log_info 'Updating packages with pacman'
+  sudo pacman --sync --refresh --sysupgrade --noconfirm
+  sudo pacman --sync --needed --noconfirm age curl git jq openssh
 }
 {{ else -}}
-function die() {
-  printf '\033[0;31mDIE: %s (at %s:%s line %s)\033[0m\n' \
-    "$*" "${BASH_SOURCE[1]}" "${FUNCNAME[1]}" "${BASH_LINENO[0]}" >&2
-  exit 1
-}
-
+# @description Fail on a distro with no known package manager.
+# @noargs
+# @stderr One ERROR line naming the packages to install by hand.
+# @exitcode 1 always.
 function main() {
-  die 'Unknown distro - Please install age, curl, git, jq, and ssh'
+  log_err 'Unknown distro - Please install age, curl, git, jq, and ssh'
+  exit 1
 }
 {{ end -}}
 

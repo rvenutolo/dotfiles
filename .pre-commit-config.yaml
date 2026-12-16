@@ -225,9 +225,15 @@ repos:
         pass_filenames: false
       - id: claude-config-apply-self-test
         name: claude-config apply self-test
-        entry: bash -c 'chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < .chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl | bash -s -- --self-test'
+        entry: bash -c 'set -o pipefail; chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < .chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl | bash -s -- --self-test'
         language: system
         files: ^\.chezmoiscripts/run_after_70-apply-claude-config\.sh\.tmpl$
+        pass_filenames: false
+      - id: nix-setcap-self-test
+        name: nix-setcap self-test
+        entry: bash -c 'set -o pipefail; chezmoi execute-template --source "$(git rev-parse --show-toplevel)" < exact_dot_etc/executable_nix-setcap.tmpl | bash -s -- --self-test'
+        language: system
+        files: ^exact_dot_etc/executable_nix-setcap\.tmpl$
         pass_filenames: false
       - id: atuin-import-self-test
         name: atuin history import self-test
@@ -246,4 +252,46 @@ repos:
         entry: .dev/chezmoi-claude.test.sh
         language: system
         files: ^(\.dev/chezmoi-claude\.test\.sh|dot_local/bin/executable_chezmoi-claude)$
+        pass_filenames: false
+      - id: find-etc-symlinks-test
+        name: find-etc-symlinks test suite
+        entry: .dev/find-etc-symlinks.test.sh
+        language: system
+        files: ^(\.dev/find-etc-symlinks\.test\.sh|exact_dot_etc/executable_find-etc-symlinks)$
+        pass_filenames: false
+      - id: get-keys-test
+        name: get-keys test suite
+        entry: .dev/get-keys.test.sh
+        language: system
+        files: ^(\.dev/get-keys\.test\.sh|\.chezmoiscripts/run_once_before_01-get-keys\.sh\.tmpl|\.chezmoidata\.yaml)$
+        pass_filenames: false
+      - id: install-packages-test
+        name: install-packages test suite
+        entry: .dev/install-packages.test.sh
+        language: system
+        files: ^(\.dev/install-packages\.test\.sh|\.chezmoiscripts/run_onchange_before_00-install-packages\.sh\.tmpl)$
+        pass_filenames: false
+      - id: ssh-add-unlock-test
+        name: ssh-add-unlock test suite
+        entry: .dev/ssh-add-unlock.test.sh
+        language: system
+        files: ^(\.dev/ssh-add-unlock\.test\.sh|dot_local/bin/executable_ssh-add-unlock)$
+        pass_filenames: false
+      - id: vpn-dns-fix-test
+        name: VPN DNS fix test suite
+        entry: .dev/network-manager-vpn-dns-fix.test.sh
+        language: system
+        files: ^(\.dev/network-manager-vpn-dns-fix\.test\.sh|exact_dot_etc/executable_network-manager-aws-vpn-dns-fix\.tmpl)$
+        pass_filenames: false
+      - id: symlink-target-scripts-test
+        name: symlink target scripts test suite
+        entry: .dev/symlink-target-scripts.test.sh
+        language: system
+        files: ^(\.dev/symlink-target-scripts\.test\.sh|dot_config/exact_micro/run_onchange_create-buffer-symlink-target\.tmpl|dot_config/exact_micro/symlink_buffers\.tmpl|symlink_dot_aws\.tmpl|run_onchange_create-aws-symlink-target\.tmpl)$
+        pass_filenames: false
+      - id: validate-env-test
+        name: validate-env test suite
+        entry: .dev/validate-env.test.sh
+        language: system
+        files: ^(\.dev/validate-env\.test\.sh|\.chezmoiscripts/run_before_02-validate-env\.sh\.tmpl)$
         pass_filenames: false

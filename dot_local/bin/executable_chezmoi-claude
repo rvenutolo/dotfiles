@@ -3,23 +3,64 @@
 # Run chezmoi against the second instance that manages ~/.config/claude, e.g.
 # `chezmoi-claude diff`, `chezmoi-claude edit <target>`, `chezmoi-claude verify`.
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
 
 # @description Run chezmoi with the second instance's config file, passing all
 #   arguments through. Refuses when the config file is absent: chezmoi does not
 #   fail on a missing --config file, it silently falls back to the default
 #   dotfiles source and $HOME, so the command would act on the wrong repo.
 # @arg $@ arguments forwarded to chezmoi
-# @stderr error naming the missing config file
+# @stderr One ERROR line naming the missing config file
 # @exitcode 1 the config file does not exist
 # @exitcode * otherwise the exit status of chezmoi (this function execs it)
 function main() {
   local -r config="${XDG_CONFIG_HOME:-${HOME}/.config}/chezmoi-claude/chezmoi.toml"
   if [[ ! -f "${config}" ]]; then
-    printf 'chezmoi-claude: config file not found: %s\n' "${config}" >&2
-    printf 'Run chezmoi apply in the dotfiles repo to create it.\n' >&2
+    log_err "chezmoi-claude: config file not found: ${config}; run chezmoi apply in the dotfiles repo to create it"
     exit 1
   fi
   exec chezmoi --config "${config}" "$@"

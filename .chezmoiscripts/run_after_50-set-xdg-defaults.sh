@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-set -Eeuo pipefail
-IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
-
 # Set XDG default handlers for the browser, terminal, file manager, and editor.
 #
 # Runs on every apply (run_ prefix, not run_onchange_): the source variables
@@ -14,11 +10,37 @@ trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 # Source variables are resolved by sourcing profile.sh in a subshell so the
 # rest of this script's environment is not polluted by profile.sh side effects.
 #
-# Every failure mode is non-fatal: a missing variable, an unmapped binary, or
-# an absent .desktop file logs a WARN and skips that role. This script must
-# never fail an apply over a cosmetic default.
+# A missing variable, an unmapped binary, or an absent .desktop file logs a
+# WARN and skips that role; a temp file that cannot be written logs a WARN and
+# skips the step that needs it. This script must never fail an apply over a
+# cosmetic default.
+#
+# Runs with no arguments from chezmoi; --self-test runs the built-in suite
+# (the xdg-defaults-self-test pre-commit hook).
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 readonly PROFILE_SH="${HOME}/.config/profile.sh"
+readonly EXIT_USAGE=2
+readonly SELF_TEST_FLAG='--self-test'
+# How a self-test whose scratch directory cannot be made reports it.
+readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
+# Self-test fixtures: the browser .desktop id the stub home provides, and how
+# log writes the INFO, WARN, and ERROR levels.
+readonly FIREFOX_DESKTOP='firefox.desktop'
+readonly INFO_FIELD='INFO  '
+readonly WARN_FIELD='WARN  '
+readonly ERROR_FIELD='ERROR '
+readonly DIGITS='0123456789'
+readonly LOWER='abcdefghijklmnopqrstuvwxyz'
+readonly UPPER='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 # MIME types to route to the chosen GUI editor.
 # text/html and application/xhtml+xml belong to the browser role below.
@@ -75,11 +97,12 @@ readonly TERMINAL_HANDLERS=('x-scheme-handler/terminal')
 
 readonly FILE_MANAGER_HANDLERS=('inode/directory')
 
-# Seconds xdg-settings may run before it is treated as hung. Not readonly:
-# self_test lowers it.
-XDG_SETTINGS_TIMEOUT_SECS=30
+# Seconds xdg-settings may run before it is treated as hung.
+readonly XDG_SETTINGS_TIMEOUT_SECS=30
+# timeout(1)'s exit status when it kills the command.
+readonly TIMEOUT_EXIT_STATUS=124
 
-# XDG application search paths (mirrors xdg-mime's own lookup order).
+# XDG application search paths.
 readonly XDG_APP_DIRS=(
   "${HOME}/.local/share/applications"
   "${HOME}/.local/share/flatpak/exports/share/applications"
@@ -88,17 +111,53 @@ readonly XDG_APP_DIRS=(
   "${HOME}/.nix-profile/share/applications"
 )
 
-# @description Log a message to stderr with a level prefix.
+# Temp directory for command output, removed by the EXIT trap.
+tmp_dir=''
+
+# @description Write one timestamped, levelled line to stderr.
 # @arg $1 level Severity label (INFO, WARN, ERROR).
-# @arg $2 msg Message body.
+# @arg $2 message Message body.
+# @stderr The line.
 function log() {
   local -r level="$1"
-  local -r msg="$2"
-  printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${level}" "${msg}" >&2
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
 }
-function log::info() { log 'INFO' "$*"; }
-function log::warn() { log 'WARN' "$*"; }
-function log::err() { log 'ERROR' "$*"; }
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Remove the temp directory, if one was made.
+# @noargs
+function cleanup() {
+  if [[ -n "${tmp_dir}" ]]; then
+    rm --recursive --force -- "${tmp_dir}"
+  fi
+}
 
 # @description Drop AppImage mount entries and empty entries from a
 # colon-separated search path. An AppImage prepends its transient
@@ -111,10 +170,12 @@ function log::err() { log 'ERROR' "$*"; }
 # @arg $1 dirs Colon-separated directory list.
 # @stdout The filtered list, colon-separated.
 function strip_appimage_dirs() {
-  local -a kept=()
+  local -r dirs="$1"
+  local -a parts kept=()
   local dir
   local IFS=':'
-  for dir in $1; do
+  read -r -a parts <<< "${dirs}"
+  for dir in "${parts[@]}"; do
     case "${dir}" in
       '' | /tmp/.mount_*) continue ;;
       *) kept+=("${dir}") ;;
@@ -129,6 +190,11 @@ function strip_appimage_dirs() {
 function read_var() {
   local -r name="$1"
   (
+    # profile.sh is written for login shells, not for strict mode: a failing
+    # command or an unset variable in it, or in a file it sources, must not
+    # abort the apply.
+    trap - ERR
+    set +e +u
     # shellcheck source=/dev/null
     source "${PROFILE_SH}" > /dev/null 2>&1
     printf '%s\n' "${!name:-}"
@@ -151,7 +217,7 @@ function desktop_for_bin() {
   local bin
   if [[ "${value}" == 'flatpak run '* ]]; then
     # "flatpak run <APP_ID> ..." — strip the prefix, take the first word.
-    local rest="${value#flatpak run }"
+    local -r rest="${value#flatpak run }"
     printf '%s.desktop\n' "${rest%% *}"
     return 0
   fi
@@ -207,19 +273,26 @@ function desktop_exists() {
 
 # @description Pick the first candidate .desktop id that exists on this host.
 # @arg $1 value The raw program value.
-# @stdout The winning "<id>.desktop", or nothing.
-# @exitcode 0 if a candidate was found, 1 otherwise.
+# @stdout The winning "<id>.desktop", or nothing when no candidate exists or
+# the candidate list cannot be written.
+# @stderr A WARN when the candidate list cannot be written.
 function resolve_desktop() {
   local -r value="$1"
+  local -r candidates="${tmp_dir}/candidates"
   local candidate
+  # desktop_for_bin only prints, so a failure here is the write: an
+  # unwritable temp directory or a full disk.
+  if ! desktop_for_bin "${value}" > "${candidates}"; then
+    log_warn "cannot list .desktop candidates for '${value}': cannot write ${candidates}"
+    return 0
+  fi
   while IFS= read -r candidate; do
     [[ -n "${candidate}" ]] || continue
     if desktop_exists "${candidate}"; then
       printf '%s\n' "${candidate}"
       return 0
     fi
-  done < <(desktop_for_bin "${value}")
-  return 1
+  done < "${candidates}"
 }
 
 # @description Set one program as the default handler for a list of MIME types
@@ -237,18 +310,19 @@ function apply_defaults() {
   local value desktop
   value="$(read_var "${varname}")"
   if [[ -z "${value}" ]]; then
-    log::warn "${role}: \$${varname} is unset after sourcing profile.sh; skipping"
+    log_warn "${role}: \$${varname} is unset after sourcing profile.sh; skipping"
     return 0
   fi
-  if ! desktop="$(resolve_desktop "${value}")"; then
-    log::warn "${role}: no usable .desktop for '${value}'; skipping"
+  desktop="$(resolve_desktop "${value}")"
+  if [[ -z "${desktop}" ]]; then
+    log_warn "${role}: no usable .desktop for '${value}'; skipping"
     return 0
   fi
   if ! xdg-mime default "${desktop}" "${handlers[@]}"; then
-    log::warn "${role}: xdg-mime rejected ${desktop}; skipping"
+    log_warn "${role}: xdg-mime rejected ${desktop}; skipping"
     return 0
   fi
-  log::info "${role}: set ${desktop} for ${#handlers[@]} handler(s)"
+  log_info "${role}: set ${desktop} for ${#handlers[@]} handler(s)"
   printf '%s\n' "${desktop}"
 }
 
@@ -264,13 +338,16 @@ function set_browser_via_xdg_settings() {
   if ! command -v 'xdg-settings' > /dev/null 2>&1; then
     return 0
   fi
+  local -r hang_note='(KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS); mime defaults still applied'
   local status=0
   timeout "${XDG_SETTINGS_TIMEOUT_SECS}" xdg-settings set default-web-browser "${desktop}" 2> /dev/null \
     || status=$?
   case "${status}" in
-    0) log::info "browser: set ${desktop} via xdg-settings" ;;
-    124) log::warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS); mime defaults still applied" ;;
-    *) log::warn "browser: xdg-settings rejected ${desktop}; mime defaults still applied" ;;
+    0) log_info "browser: set ${desktop} via xdg-settings" ;;
+    "${TIMEOUT_EXIT_STATUS}")
+      log_warn "browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s ${hang_note}"
+      ;;
+    *) log_warn "browser: xdg-settings rejected ${desktop}; mime defaults still applied" ;;
   esac
   return 0
 }
@@ -278,31 +355,49 @@ function set_browser_via_xdg_settings() {
 # @description Report .desktop ids referenced by mimeapps.list that do not
 # exist on this host. Report-only by design: the script runs on every apply,
 # so pruning would fight any handler set in a GUI between applies, and cannot
-# tell rot from an app mid-reinstall. Never modifies the file.
-# @arg $1 file Optional path; defaults to ${HOME}/.config/mimeapps.list.
+# tell rot from an app mid-reinstall. Never modifies the file. Reads
+# ${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list, where xdg-mime writes it.
+# @noargs
 # @exitcode 0 always.
 function scan_stale_handlers() {
-  local -r file="${1:-${HOME}/.config/mimeapps.list}"
+  local -r file="${XDG_CONFIG_HOME:-${HOME}/.config}/mimeapps.list"
   if [[ ! -r "${file}" ]]; then
     return 0
   fi
+  local -r ids="${tmp_dir}/handler-ids"
   local id
-  local stale=0
+  local -i grep_status=0
+  local -i stale=0
+  if ! : > "${ids}"; then
+    log_warn "cannot scan ${file} for stale handlers: cannot write ${ids}"
+    return 0
+  fi
+  grep --only-matching --extended-regexp "[${UPPER}${LOWER}${DIGITS}._+-]+\.desktop" -- "${file}" \
+    > "${ids}" || grep_status=$?
+  # grep exits 1 when the file names no .desktop id, which is not an error.
+  if ((grep_status > 1)); then
+    log_warn "cannot scan ${file} for stale handlers"
+    return 0
+  fi
+  if ! sort --unique --output="${ids}" -- "${ids}"; then
+    log_warn "cannot scan ${file} for stale handlers: cannot sort ${ids}"
+    return 0
+  fi
   while IFS= read -r id; do
     [[ -n "${id}" ]] || continue
     if ! desktop_exists "${id}"; then
-      log::warn "stale handler in ${file}: ${id} (no .desktop found)"
+      log_warn "stale handler in ${file}: ${id} (no .desktop found)"
       stale=$((stale + 1))
     fi
-  done < <(grep --only-matching --extended-regexp '[A-Za-z0-9._+-]+\.desktop' "${file}" \
-    | sort --unique || true)
+  done < "${ids}"
   if ((stale > 0)); then
-    log::warn "${stale} stale handler(s); prune by hand — this script never edits ${file}"
+    log_warn "${stale} stale handler(s); prune by hand — this script never edits ${file}"
   fi
   return 0
 }
 
-# @description Assert that a command's stdout equals an expected string.
+# @description Assert that a command exits 0 and its stdout equals an
+# expected string.
 # @arg $1 desc Human-readable case description.
 # @arg $2 expected Expected stdout (may be multi-line).
 # @arg $@ rest Command and arguments to run.
@@ -311,16 +406,104 @@ function assert_stdout() {
   local -r expected="$2"
   shift 2
   local actual
-  actual="$("$@" 2> /dev/null || true)"
-  if [[ "${actual}" == "${expected}" ]]; then
+  local -i status=0
+  actual="$("$@" 2> /dev/null)" || status=$?
+  if ((status == 0)) && [[ "${actual}" == "${expected}" ]]; then
     printf 'ok   %s\n' "${desc}"
     return 0
   fi
-  printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "${desc}" "${expected}" "${actual}"
+  printf 'FAIL %s\n  expected: %q\n  actual:   %q\n  exit:     %s\n' "${desc}" "${expected}" "${actual}" "${status}"
   return 1
 }
 
-# @description Run the built-in test suite. No system state is touched.
+# @description Build a stub home for running this script end to end: a
+# profile.sh that sets every source variable, a firefox .desktop, and
+# xdg-mime / xdg-settings stubs that append each call to ${dir}/calls.
+# @arg $1 dir Empty directory to build in.
+function make_stub_home() {
+  local -r dir="$1"
+  mkdir --parents -- "${dir}/home/.config" "${dir}/home/.local/share/applications" "${dir}/bin"
+  printf '%s\n' 'BROWSER=firefox' 'TERMINAL=kitty' 'FILE_MANAGER=dolphin' 'VISUAL=kate' \
+    > "${dir}/home/.config/profile.sh"
+  : > "${dir}/home/.local/share/applications/${FIREFOX_DESKTOP}"
+  local stub
+  for stub in 'xdg-mime' 'xdg-settings'; do
+    cat > "${dir}/bin/${stub}" << 'STUB'
+#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "${STUB_CALLS}"
+STUB
+    chmod +x -- "${dir}/bin/${stub}"
+  done
+}
+
+# @description Run this script in a child process against a stub home built by
+# make_stub_home, with the stubs first on PATH so nothing real is changed.
+# @arg $1 dir Directory holding the stub home.
+# @arg $2 script Path of this script.
+# @arg $@ args Arguments for the script.
+# @stdout The script's stdout.
+# @stderr The script's stderr.
+# @exitcode The script's exit status.
+function run_script() {
+  local -r dir="$1"
+  local -r script="$2"
+  shift 2
+  # PATH puts the xdg-mime and xdg-settings stubs ahead of the real ones.
+  env --unset=XDG_DATA_DIRS HOME="${dir}/home" XDG_CONFIG_HOME="${dir}/home/.config" \
+    STUB_CALLS="${dir}/calls" PATH="${dir}/bin:${PATH}" bash -- "${script}" "$@"
+}
+
+# @description Run scan_stale_handlers in a subshell with HOME and
+# XDG_CONFIG_HOME pointed into a fixture directory.
+# @arg $1 dir Directory holding home/ and config/.
+# @stderr scan_stale_handlers' report.
+function scan_stale_handlers_in() {
+  local -r dir="$1"
+  (
+    HOME="${dir}/home"
+    XDG_CONFIG_HOME="${dir}/config"
+    scan_stale_handlers
+  )
+}
+
+# @description Run a command with tmp_dir pointed elsewhere.
+# @arg $1 dir Directory to use as tmp_dir.
+# @arg $@ command Command and arguments to run.
+function with_tmp_dir() {
+  local -r dir="$1"
+  shift
+  # bash scopes dynamically, so the command sees this local, not the global.
+  local -r tmp_dir="${dir}"
+  "$@"
+}
+
+# @description Run this script against a stub home built by make_stub_home and
+# report a case that passes when the run exits 0 and set the stub browser.
+# @arg $1 desc Case description.
+# @arg $2 dir Directory holding the stub home.
+# @arg $3 script Path of this script.
+# @stdout One ok or FAIL line.
+# @exitcode 0 if the case passed, 1 otherwise.
+function expect_browser_applied() {
+  local -r desc="$1"
+  local -r dir="$2"
+  local -r script="$3"
+  local rc=0
+  run_script "${dir}" "${script}" > /dev/null 2>&1 || rc=$?
+  # The stub joins its arguments with spaces.
+  local IFS=' '
+  if ((rc == 0)) && grep --quiet --fixed-strings --line-regexp \
+    -- "xdg-mime default ${FIREFOX_DESKTOP} ${BROWSER_HANDLERS[*]}" "${dir}/calls"; then
+    printf 'ok   %s\n' "${desc}"
+    return 0
+  fi
+  printf 'FAIL %s\n  exit: %s\n' "${desc}" "${rc}"
+  return 1
+}
+
+# @description Run the built-in test suite and exit. No system state is
+# touched: fixtures live in the temp directory.
+# @noargs
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
   local failures=0
@@ -332,12 +515,12 @@ function self_test() {
     'app.zen_browser.zen.desktop' \
     desktop_for_bin 'flatpak run app.zen_browser.zen' || failures=$((failures + 1))
   assert_stdout 'native bin, flatpak-second candidates' \
-    'firefox.desktop
-org.mozilla.firefox.desktop' \
+    "${FIREFOX_DESKTOP}
+org.mozilla.firefox.desktop" \
     desktop_for_bin 'firefox' || failures=$((failures + 1))
   assert_stdout 'path-qualified bin' \
-    'firefox.desktop
-org.mozilla.firefox.desktop' \
+    "${FIREFOX_DESKTOP}
+org.mozilla.firefox.desktop" \
     desktop_for_bin '/usr/bin/firefox' || failures=$((failures + 1))
   assert_stdout 'single candidate arm' \
     'app.zen_browser.zen.desktop' \
@@ -467,7 +650,7 @@ debian-xterm.desktop' \
   # shellcheck disable=SC2329 # invoked indirectly via apply_defaults, not by name
   function read_var() { printf '%s\n' "${STUB_VAR_VALUE:-}"; }
   # shellcheck disable=SC2329 # invoked indirectly via apply_defaults, not by name
-  function desktop_exists() { [[ "$1" == 'firefox.desktop' ]]; }
+  function desktop_exists() { [[ "$1" == "${FIREFOX_DESKTOP}" ]]; }
 
   STUB_VAR_VALUE=''
   assert_stdout 'apply_defaults skips an unset variable' \
@@ -486,115 +669,286 @@ debian-xterm.desktop' \
 
   STUB_VAR_VALUE='/usr/bin/firefox'
   assert_stdout 'apply_defaults emits the applied desktop id' \
-    'firefox.desktop' \
+    "${FIREFOX_DESKTOP}" \
     apply_defaults 'browser' 'BROWSER' 'text/html' || failures=$((failures + 1))
 
   unset -f xdg-mime read_var desktop_exists
   unset STUB_VAR_VALUE
 
   # scan_stale_handlers is report-only: it must never modify the file.
-  local fixture
-  fixture="$(mktemp)"
-  cat > "${fixture}" << 'FIXTURE'
+  local -r scan_dir="${tmp_dir}/scan"
+  mkdir --parents -- "${scan_dir}/config" "${scan_dir}/home"
+  local -r mimeapps="${scan_dir}/config/mimeapps.list"
+  cat > "${mimeapps}" << 'FIXTURE'
 [Default Applications]
 text/html=alive.desktop
 inode/directory=dead.desktop;
 x-scheme-handler/http=alive.desktop;alsodead.desktop;
 not a valid line at all
 FIXTURE
-  local -r fixture_before="$(cat "${fixture}")"
+  local fixture_before
+  fixture_before="$(cat -- "${mimeapps}")"
+  readonly fixture_before
   # shellcheck disable=SC2329 # invoked indirectly via scan_stale_handlers, not by name
   function desktop_exists() { [[ "$1" == 'alive.desktop' ]]; }
   local stale_output
-  stale_output="$(scan_stale_handlers "${fixture}" 2>&1 > /dev/null || true)"
-  if [[ "${stale_output}" == *'dead.desktop'* && "${stale_output}" == *'alsodead.desktop'*
+  local scan_rc=0
+  stale_output="$(scan_stale_handlers_in "${scan_dir}" 2>&1 > /dev/null)" || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *'dead.desktop'* && "${stale_output}" == *'alsodead.desktop'*
     && "${stale_output}" != *'alive.desktop'* ]]; then
     printf 'ok   scan_stale_handlers reports only dead handlers\n'
   else
-    printf 'FAIL scan_stale_handlers reports only dead handlers\n  got: %q\n' "${stale_output}"
+    printf 'FAIL scan_stale_handlers reports only dead handlers\n  exit: %s\n  got: %q\n' "${scan_rc}" "${stale_output}"
     failures=$((failures + 1))
   fi
-  if [[ "$(cat "${fixture}")" == "${fixture_before}" ]]; then
+  local fixture_after
+  fixture_after="$(cat -- "${mimeapps}")"
+  readonly fixture_after
+  if [[ "${fixture_after}" == "${fixture_before}" ]]; then
     printf 'ok   scan_stale_handlers does not modify the file\n'
   else
     printf 'FAIL scan_stale_handlers modified the file\n'
     failures=$((failures + 1))
   fi
-  : > "${fixture}"
-  if scan_stale_handlers "${fixture}" 2> /dev/null; then
+  : > "${mimeapps}"
+  if scan_stale_handlers_in "${scan_dir}" 2> /dev/null; then
     printf 'ok   scan_stale_handlers tolerates an empty file\n'
   else
     printf 'FAIL scan_stale_handlers failed on an empty file\n'
     failures=$((failures + 1))
   fi
-  if scan_stale_handlers "${fixture}.does-not-exist" 2> /dev/null; then
+  scan_rc=0
+  stale_output="$(
+    # shellcheck disable=SC2329 # invoked by scan_stale_handlers, not by name
+    function grep() { return 2; }
+    scan_stale_handlers_in "${scan_dir}" 2>&1 > /dev/null
+  )" || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"${WARN_FIELD}cannot scan ${mimeapps}"* ]]; then
+    printf 'ok   scan_stale_handlers warns when grep cannot read the file\n'
+  else
+    printf 'FAIL scan_stale_handlers warns when grep cannot read the file\n  exit: %s\n  got: %q\n' \
+      "${scan_rc}" "${stale_output}"
+    failures=$((failures + 1))
+  fi
+  rm --force -- "${mimeapps}"
+  if scan_stale_handlers_in "${scan_dir}" 2> /dev/null; then
     printf 'ok   scan_stale_handlers tolerates a missing file\n'
   else
     printf 'FAIL scan_stale_handlers failed on a missing file\n'
     failures=$((failures + 1))
   fi
-  rm --force "${fixture}"
+  local -r xdg_dir="${tmp_dir}/xdg"
+  mkdir --parents -- "${xdg_dir}/config" "${xdg_dir}/home/.config"
+  printf '%s\n' '[Default Applications]' 'text/html=dead.desktop;' > "${xdg_dir}/config/mimeapps.list"
+  stale_output="$(
+    HOME="${xdg_dir}/home"
+    XDG_CONFIG_HOME="${xdg_dir}/config"
+    scan_stale_handlers 2>&1 > /dev/null
+  )"
+  if [[ "${stale_output}" == *'dead.desktop'* ]]; then
+    printf 'ok   mimeapps.list read from XDG_CONFIG_HOME\n'
+  else
+    printf 'FAIL mimeapps.list read from XDG_CONFIG_HOME\n  got: %q\n' "${stale_output}"
+    failures=$((failures + 1))
+  fi
+
+  # A temp directory that cannot be written skips the step that needs it.
+  local -r missing_dir="${tmp_dir}/does-not-exist"
+  scan_rc=0
+  stale_output="$(with_tmp_dir "${missing_dir}" scan_stale_handlers_in "${xdg_dir}" 2>&1 > /dev/null)" \
+    || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"${WARN_FIELD}cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
+    printf 'ok   scan_stale_handlers warns when its temp file cannot be written\n'
+  else
+    printf 'FAIL scan_stale_handlers warns when its temp file cannot be written\n  exit: %s\n  got: %q\n' \
+      "${scan_rc}" "${stale_output}"
+    failures=$((failures + 1))
+  fi
+  scan_rc=0
+  stale_output="$(
+    # shellcheck disable=SC2329 # invoked by scan_stale_handlers, not by name
+    function sort() { return 1; }
+    scan_stale_handlers_in "${xdg_dir}" 2>&1 > /dev/null
+  )" || scan_rc=$?
+  if ((scan_rc == 0)) && [[ "${stale_output}" == *"${WARN_FIELD}cannot scan ${xdg_dir}/config/mimeapps.list"* ]]; then
+    printf 'ok   scan_stale_handlers warns when sort fails\n'
+  else
+    printf 'FAIL scan_stale_handlers warns when sort fails\n  exit: %s\n  got: %q\n' "${scan_rc}" "${stale_output}"
+    failures=$((failures + 1))
+  fi
   unset -f desktop_exists
+  local resolve_rc=0 resolve_output
+  resolve_output="$(with_tmp_dir "${missing_dir}" resolve_desktop 'kitty' 2>&1)" || resolve_rc=$?
+  if ((resolve_rc == 0)) \
+    && [[ "${resolve_output}" == *"${WARN_FIELD}cannot list .desktop candidates for 'kitty'"* ]]; then
+    printf 'ok   resolve_desktop warns when its temp file cannot be written\n'
+  else
+    printf 'FAIL resolve_desktop warns when its temp file cannot be written\n  exit: %s\n  got: %q\n' \
+      "${resolve_rc}" "${resolve_output}"
+    failures=$((failures + 1))
+  fi
 
   # set_browser_via_xdg_settings runs xdg-settings under timeout(1), which
-  # cannot run a shell function, so each case puts a stub executable on PATH.
-  local stub_dir
-  stub_dir="$(mktemp --directory)"
-  local -r saved_path="${PATH}"
-  local -r saved_timeout="${XDG_SETTINGS_TIMEOUT_SECS}"
+  # cannot run a shell function, so each case puts a stub executable on PATH,
+  # in a subshell so the change ends with the case.
+  local -r stub_dir="${tmp_dir}/stubs"
+  mkdir -- "${stub_dir}"
+  local -r stub_path="${stub_dir}:${PATH}"
   local -a xs_cases=(
-    'logs INFO on success|exit 0|browser: set firefox.desktop via xdg-settings'
-    'warns when xdg-settings rejects|exit 1|xdg-settings rejected firefox.desktop'
-    'warns and continues when xdg-settings hangs|sleep 10|timed out after 1s (KDE service-cache rebuild hung on a mime.cache in XDG_DATA_DIRS)'
+    "logs INFO on success|exit 0|${INFO_FIELD}browser: set ${FIREFOX_DESKTOP} via xdg-settings"
+    "warns when xdg-settings rejects|exit 1|${WARN_FIELD}browser: xdg-settings rejected ${FIREFOX_DESKTOP}"
   )
-  local xs_case xs_desc xs_body xs_expect xs_output xs_start
+  local xs_case xs_desc xs_body xs_expect xs_output xs_rc
   for xs_case in "${xs_cases[@]}"; do
     IFS='|' read -r xs_desc xs_body xs_expect <<< "${xs_case}"
     printf '#!/bin/sh\n%s\n' "${xs_body}" > "${stub_dir}/xdg-settings"
-    chmod +x "${stub_dir}/xdg-settings"
-    PATH="${stub_dir}:${saved_path}"
-    XDG_SETTINGS_TIMEOUT_SECS=1
-    xs_start="${SECONDS}"
-    if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" \
-      && [[ "${xs_output}" == *"${xs_expect}"* ]] \
-      && ((SECONDS - xs_start < 5)); then
+    chmod +x -- "${stub_dir}/xdg-settings"
+    xs_rc=0
+    xs_output="$(
+      # PATH puts the xdg-settings stub ahead of the real one.
+      PATH="${stub_path}"
+      set_browser_via_xdg_settings "${FIREFOX_DESKTOP}" 2>&1
+    )" || xs_rc=$?
+    if ((xs_rc == 0)) && [[ "${xs_output}" == *"${xs_expect}"* ]]; then
       printf 'ok   set_browser_via_xdg_settings %s\n' "${xs_desc}"
     else
-      printf 'FAIL set_browser_via_xdg_settings %s\n  got: %q\n' "${xs_desc}" "${xs_output:-}"
+      printf 'FAIL set_browser_via_xdg_settings %s\n  exit: %s\n  got: %q\n' "${xs_desc}" "${xs_rc}" "${xs_output}"
       failures=$((failures + 1))
     fi
   done
-  rm --force "${stub_dir}/xdg-settings"
-  PATH="${stub_dir}"
-  if xs_output="$(set_browser_via_xdg_settings 'firefox.desktop' 2>&1)" && [[ -z "${xs_output}" ]]; then
-    printf 'ok   set_browser_via_xdg_settings skips when xdg-settings is absent\n'
+  # A hung xdg-settings is killed by timeout(1), which then exits
+  # TIMEOUT_EXIT_STATUS; the timeout stub exits with it at once.
+  xs_rc=0
+  xs_output="$(
+    # PATH puts the xdg-settings stub ahead of the real one.
+    PATH="${stub_path}"
+    # shellcheck disable=SC2329 # invoked by set_browser_via_xdg_settings, not by name
+    function timeout() { return "${TIMEOUT_EXIT_STATUS}"; }
+    set_browser_via_xdg_settings "${FIREFOX_DESKTOP}" 2>&1
+  )" || xs_rc=$?
+  xs_expect="${WARN_FIELD}browser: xdg-settings timed out after ${XDG_SETTINGS_TIMEOUT_SECS}s"
+  if ((xs_rc == 0)) && [[ "${xs_output}" == *"${xs_expect}"* ]]; then
+    printf 'ok   timeout exit 124 logs WARN and continues\n'
   else
-    printf 'FAIL set_browser_via_xdg_settings skips when xdg-settings is absent\n  got: %q\n' "${xs_output:-}"
+    printf 'FAIL timeout exit 124 logs WARN and continues\n  exit: %s\n  got: %q\n' "${xs_rc}" "${xs_output}"
     failures=$((failures + 1))
   fi
-  PATH="${saved_path}"
-  XDG_SETTINGS_TIMEOUT_SECS="${saved_timeout}"
-  rmdir "${stub_dir}"
+  rm --force -- "${stub_dir:?}/xdg-settings"
+  xs_rc=0
+  xs_output="$(
+    # PATH holds only the now-empty stub directory, so xdg-settings is absent.
+    PATH="${stub_dir}"
+    set_browser_via_xdg_settings "${FIREFOX_DESKTOP}" 2>&1
+  )" || xs_rc=$?
+  if ((xs_rc == 0)) && [[ -z "${xs_output}" ]]; then
+    printf 'ok   set_browser_via_xdg_settings skips when xdg-settings is absent\n'
+  else
+    printf 'FAIL set_browser_via_xdg_settings skips when xdg-settings is absent\n  exit: %s\n  got: %q\n' \
+      "${xs_rc}" "${xs_output}"
+    failures=$((failures + 1))
+  fi
+
+  # End to end through the real entry point, against a stub home.
+  local script
+  script="$(realpath -- "${BASH_SOURCE[0]}")"
+  readonly script
+  local -r e2e_dir="${tmp_dir}/e2e"
+  make_stub_home "${e2e_dir}/control"
+  expect_browser_applied 'no argument applies the defaults' "${e2e_dir}/control" "${script}" \
+    || failures=$((failures + 1))
+  make_stub_home "${e2e_dir}/bad-arg"
+  local e2e_rc=0
+  run_script "${e2e_dir}/bad-arg" "${script}" --selftest > /dev/null 2> "${e2e_dir}/bad-arg/stderr" || e2e_rc=$?
+  local e2e_lines
+  e2e_lines="$(wc --lines < "${e2e_dir}/bad-arg/stderr")"
+  readonly e2e_lines
+  if ((e2e_rc == EXIT_USAGE)) && [[ "${e2e_lines}" == '1' && ! -e "${e2e_dir}/bad-arg/calls" ]] \
+    && grep --quiet --fixed-strings 'usage: ' -- "${e2e_dir}/bad-arg/stderr"; then
+    printf 'ok   unknown argument exits 2 without applying\n'
+  else
+    printf 'FAIL unknown argument exits 2 without applying\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
+  make_stub_home "${e2e_dir}/unbound"
+  cat >> "${e2e_dir}/unbound/home/.config/profile.sh" << 'PROFILE'
+: "${UNSET_IN_PROFILE}"
+PROFILE
+  expect_browser_applied 'unbound variable in profile.sh does not abort' "${e2e_dir}/unbound" "${script}" \
+    || failures=$((failures + 1))
+  make_stub_home "${e2e_dir}/failing"
+  printf '%s\n' 'false' >> "${e2e_dir}/failing/home/.config/profile.sh"
+  expect_browser_applied 'failing command in profile.sh does not abort' "${e2e_dir}/failing" "${script}" \
+    || failures=$((failures + 1))
+  make_stub_home "${e2e_dir}/no-tmp"
+  e2e_rc=0
+  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" > /dev/null 2> "${e2e_dir}/no-tmp/stderr" \
+    || e2e_rc=$?
+  if ((e2e_rc == 0)) && [[ ! -e "${e2e_dir}/no-tmp/calls" ]] \
+    && grep --quiet --fixed-strings "${WARN_FIELD}cannot create a temp directory" -- "${e2e_dir}/no-tmp/stderr"; then
+    printf 'ok   unwritable TMPDIR warns and skips without failing\n'
+  else
+    printf 'FAIL unwritable TMPDIR warns and skips without failing\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
+  e2e_rc=0
+  TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" "${SELF_TEST_FLAG}" > /dev/null \
+    2> "${e2e_dir}/no-tmp/self-test.stderr" || e2e_rc=$?
+  if ((e2e_rc == 1)) \
+    && [[ "$(grep --count --fixed-strings -- "${ERROR_FIELD}" "${e2e_dir}/no-tmp/self-test.stderr")" == '1' ]] \
+    && grep --quiet --fixed-strings -- "${ERROR_FIELD}${TMP_DIR_ERROR}" "${e2e_dir}/no-tmp/self-test.stderr" \
+    && ! grep --quiet --fixed-strings -- 'error: line' "${e2e_dir}/no-tmp/self-test.stderr"; then
+    printf 'ok   self-test fails with an unwritable TMPDIR with one ERROR line\n'
+  else
+    printf 'FAIL self-test fails with an unwritable TMPDIR with one ERROR line\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
-    return 1
+    exit 1
   fi
   printf '\nall cases passed\n'
-  return 0
+  exit 0
 }
 
+# @description Exit with a usage line unless the arguments are none or exactly
+# --self-test, so a mistyped flag cannot fall through to the live run.
+# @arg $@ args Command-line arguments of the script.
+# @stderr One usage line when an argument is not accepted.
+# @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
+function validate_args() {
+  if (($# == 0)); then
+    return 0
+  fi
+  if (($# == 1)) && [[ "$1" == "${SELF_TEST_FLAG}" ]]; then
+    return 0
+  fi
+  log_err "usage: run_after_50-set-xdg-defaults.sh [${SELF_TEST_FLAG}]"
+  exit "${EXIT_USAGE}"
+}
+
+# @description Set the XDG default handlers, or run the self-test.
+# @arg $1 mode Optional --self-test.
+# @exitcode 0 on success or any skip, 1 when the self-test fails or cannot run.
 function main() {
-  if [[ "${1:-}" == '--self-test' ]]; then
+  trap cleanup EXIT
+  if ! tmp_dir="$(mktemp --directory)"; then
+    if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
+      log_err "${TMP_DIR_ERROR}"
+      exit 1
+    fi
+    log_warn 'cannot create a temp directory; skipping XDG defaults setup'
+    exit 0
+  fi
+  if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
     self_test
-    exit $?
   fi
   if [[ ! -r "${PROFILE_SH}" ]]; then
-    log::warn "${PROFILE_SH} not readable; skipping XDG defaults setup"
+    log_warn "${PROFILE_SH} not readable; skipping XDG defaults setup"
     exit 0
   fi
   if ! command -v 'xdg-mime' > /dev/null 2>&1; then
-    log::warn 'xdg-mime not installed; skipping XDG defaults setup'
+    log_warn 'xdg-mime not installed; skipping XDG defaults setup'
     exit 0
   fi
 
@@ -605,6 +959,7 @@ function main() {
 
   local browser_desktop
   browser_desktop="$(apply_defaults 'browser' 'BROWSER' "${BROWSER_HANDLERS[@]}")"
+  readonly browser_desktop
   if [[ -n "${browser_desktop}" ]]; then
     set_browser_via_xdg_settings "${browser_desktop}"
   fi
@@ -616,4 +971,5 @@ function main() {
   scan_stale_handlers
 }
 
+validate_args "$@"
 main "$@"

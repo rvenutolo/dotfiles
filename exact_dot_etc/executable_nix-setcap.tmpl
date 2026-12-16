@@ -3,10 +3,19 @@
 # Apply Linux capabilities to nix-installed network tools WITHOUT mutating the
 # nix store. For each target, copy the resolved store binary into a non-store
 # wrapper dir, then setcap the COPY. The wrapper dir is prepended to PATH so the
-# capped copy shadows the store binary. Runs as root from a systemd system path
-# unit watching the nix profile; no sudo required.
+# capped copy shadows the store binary. Wrappers of tools no longer listed or
+# installed are removed. Runs as root from a systemd system path unit watching
+# the nix profile; no sudo required.
+#
+# Runs with no arguments from the service; --self-test runs the built-in suite
+# (the nix-setcap-self-test pre-commit hook).
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
@@ -19,28 +28,201 @@ readonly TARGETS=(
   'tcpdump cap_net_raw,cap_net_admin+eip'
   'traceroute cap_net_raw+eip'
 )
-readonly PROFILE_BIN="{{ .chezmoi.homeDir }}/.nix-profile/bin"
+readonly PROFILE_BIN='{{ .chezmoi.homeDir }}/{{ .paths.nix_user_profile }}/bin'
 readonly WRAPPER_DIR='/usr/local/lib/netcaps'
 readonly SETCAP='/usr/sbin/setcap'
+# The first four bytes of every ELF binary, as od prints them.
+readonly ELF_MAGIC='7f454c46'
+readonly WRAPPER_MODE='755'
+readonly STAMP_MODE='644'
+readonly EXIT_USAGE=2
+readonly SELF_TEST_FLAG='--self-test'
+# How a self-test whose scratch directory cannot be made reports it.
+readonly TMP_DIR_ERROR='cannot create a temp directory for the self-test'
+# Self-test fixtures: a target that is listed and installed, one installed but
+# not listed, one listed but gone from the profile, and the file outside the
+# wrapper dir that a stray symlink inside it points at.
+readonly KEPT_NAME='kept'
+readonly UNLISTED_NAME='unlisted'
+readonly UNINSTALLED_NAME='uninstalled'
+readonly OUTSIDE_FILE='outside-file'
+# The capabilities the wrapping cases apply, the mode of the stub setcap, and
+# the first bytes of the fake ELF binary.
+readonly TEST_CAPS='cap_net_raw+eip'
+readonly STUB_MODE='755'
+readonly ELF_HEADER=$'\x7fELF'
 
+# Set once the self-test makes its scratch directory; the EXIT trap removes it.
+self_test_root=''
+# Filled by list_entries.
+listed_entries=()
+# The temp file a wrapper or stamp is written to before it is renamed into
+# place; the EXIT trap removes one left by a failure.
+tmp_file=''
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
 function log() {
-  printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
 }
-function log_info() { log INFO "$*"; }
-function log_warn() { log WARN "$*"; }
-function log_err() { log ERROR "$*"; }
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Remove a leftover temp file and the self-test's scratch
+# directory, if either is left.
+# @noargs
+function cleanup() {
+  if [[ -n "${tmp_file}" ]]; then
+    rm --force -- "${tmp_file}"
+  fi
+  if [[ -n "${self_test_root}" ]]; then
+    rm --recursive --force -- "${self_test_root}"
+  fi
+}
+
+# @description Succeed when the first argument equals any of the remaining ones.
+# @arg $1 needle value to look for
+# @arg $@ haystack values to search, after the first
+function contains() {
+  local -r needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    if [[ "${item}" == "${needle}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# @description List every entry of a directory, dot-named ones included, and
+#   nothing for an empty directory. dotglob and nullglob are set only for the
+#   glob and then restored.
+# @arg $1 dir directory to list
+# @set listed_entries the entries' paths
+function list_entries() {
+  local -r dir="$1"
+  local -a restore=()
+  if ! shopt -q dotglob; then
+    restore+=('dotglob')
+  fi
+  if ! shopt -q nullglob; then
+    restore+=('nullglob')
+  fi
+  shopt -s dotglob nullglob
+  listed_entries=("${dir:?}"/*)
+  if ((${#restore[@]} > 0)); then
+    shopt -u "${restore[@]}"
+  fi
+}
+
+# @description Remove every wrapper dir entry that does not belong to a listed
+#   target whose profile link still resolves: the wrapper and stamp of a tool
+#   dropped from TARGETS or from the nix profile, and anything else left there,
+#   such as a temp file from an interrupted run. The wrapper dir is prepended to
+#   PATH, so a stale capped copy would keep running in place of the tool.
+#   Subdirectories are left alone: this script never creates one, and one cannot
+#   shadow a command. A symlink is removed as a link; its target is untouched.
+#   When the profile bin dir itself is missing, which targets are installed
+#   cannot be told, so nothing is pruned.
+# @arg $1 wrapper_dir directory holding the capped copies and their stamps
+# @arg $2 profile_bin the nix profile's bin directory
+# @arg $@ names binary names of the targets to keep, after the first two
+# @stderr one INFO line per removed entry, or one WARN line when the profile
+#   bin dir is missing
+function prune_wrappers() {
+  local -r wrapper_dir="$1"
+  local -r profile_bin="$2"
+  shift 2
+  if [[ ! -d "${profile_bin}" ]]; then
+    log_warn "${profile_bin} is not a directory; pruning nothing"
+    return 0
+  fi
+  list_entries "${wrapper_dir}"
+  local -ra paths=("${listed_entries[@]}")
+  local path entry name
+  for path in "${paths[@]}"; do
+    if [[ -d "${path}" && ! -L "${path}" ]]; then
+      continue
+    fi
+    entry="${path##*/}"
+    name="${entry}"
+    if [[ "${entry}" == .*.src ]]; then
+      name="${entry#.}"
+      name="${name%.src}"
+    fi
+    if contains "${name}" "$@" && [[ -e "${profile_bin}/${name}" ]]; then
+      continue
+    fi
+    log_info "pruning ${path}"
+    rm --force -- "${path}"
+  done
+}
+
+# @description Remove a target's wrapper and stamp, if present, so a capped copy
+#   of a binary the profile no longer provides stops shadowing it on PATH.
+# @arg $1 wrapper path of the capped copy
+# @arg $2 stamp path of the copy's stamp
+# @stderr one INFO line per removed file
+function remove_wrapper() {
+  local -r wrapper="$1"
+  local -r stamp="$2"
+  local path
+  for path in "${wrapper}" "${stamp}"; do
+    if [[ -e "${path}" || -L "${path}" ]]; then
+      log_info "removing ${path}"
+      rm --force -- "${path}"
+    fi
+  done
+}
 
 # @description Copy one target's resolved store binary into the wrapper dir and
 #   setcap the copy. Skips missing tools, non-ELF targets (caps are ignored on
 #   scripts), and already-current wrappers (idempotent across path-unit fires).
-# @arg $1 name binary basename inside the user's nix profile
-# @arg $2 caps capabilities string in setcap(8) syntax
+#   A target that is no longer a regular ELF file also loses its old wrapper.
+# @arg $1 wrapper_dir directory holding the capped copies and their stamps
+# @arg $2 profile_bin the nix profile's bin directory
+# @arg $3 setcap path of the setcap binary
+# @arg $4 name binary basename inside the user's nix profile
+# @arg $5 caps capabilities string in setcap(8) syntax
 function apply_caps() {
-  local -r name="$1"
-  local -r caps="$2"
-  local -r link="${PROFILE_BIN}/${name}"
-  local -r wrapper="${WRAPPER_DIR}/${name}"
-  local -r stamp="${WRAPPER_DIR}/.${name}.src"
+  local -r wrapper_dir="$1"
+  local -r profile_bin="$2"
+  local -r setcap="$3"
+  local -r name="$4"
+  local -r caps="$5"
+  local -r link="${profile_bin}/${name}"
+  local -r wrapper="${wrapper_dir}/${name}"
+  local -r stamp="${wrapper_dir}/.${name}.src"
 
   if [[ ! -e "${link}" ]]; then
     log_info "skip ${name} (not installed)"
@@ -49,8 +231,10 @@ function apply_caps() {
 
   local target
   target="$(readlink --canonicalize "${link}")"
+  readonly target
   if [[ ! -f "${target}" ]]; then
     log_warn "skip ${name} (target ${target} missing)"
+    remove_wrapper "${wrapper}" "${stamp}"
     return 0
   fi
 
@@ -58,8 +242,10 @@ function apply_caps() {
   # binaries can carry them. Warn+skip anything whose magic is not 0x7f ELF.
   local magic
   magic="$(od --address-radix=n --format=x1 --read-bytes=4 "${target}" | tr --delete ' ')"
-  if [[ "${magic}" != '7f454c46' ]]; then
+  readonly magic
+  if [[ "${magic}" != "${ELF_MAGIC}" ]]; then
     log_warn "skip ${name} (${target} is not an ELF binary; caps would be ignored)"
+    remove_wrapper "${wrapper}" "${stamp}"
     return 0
   fi
 
@@ -67,21 +253,430 @@ function apply_caps() {
   # already carries the desired caps. setcap -v validates the file's actual
   # capability set against the same +eip syntax, so it is immune to getcap's
   # =eip display normalization (a string-compare on getcap output never matches).
-  if [[ -f "${stamp}" && -f "${wrapper}" && "$(cat "${stamp}")" == "${target}" ]] \
-    && "${SETCAP}" -v "${caps}" "${wrapper}" > /dev/null 2>&1; then
+  if [[ -f "${stamp}" && -f "${wrapper}" && "$(< "${stamp}")" == "${target}" ]] \
+    && "${setcap}" -v "${caps}" "${wrapper}" > /dev/null 2>&1; then
     log_info "${name} up to date"
     return 0
   fi
 
+  # The copy is capped under a temp name and renamed into place, so the wrapper
+  # on PATH is never missing, partly written, or uncapped, and a failed setcap
+  # leaves the previous wrapper in use.
   log_info "wrapping ${name}: ${target} -> ${wrapper} (${caps})"
-  install --mode=0755 --no-target-directory "${target}" "${wrapper}"
-  "${SETCAP}" "${caps}" "${wrapper}"
-  printf '%s\n' "${target}" > "${stamp}"
+  tmp_file="$(mktemp --tmpdir="${wrapper_dir}")"
+  install --mode="${WRAPPER_MODE}" --no-target-directory "${target}" "${tmp_file}"
+  "${setcap}" "${caps}" "${tmp_file}"
+  mv -- "${tmp_file}" "${wrapper}"
+  tmp_file="$(mktemp --tmpdir="${wrapper_dir}")"
+  printf '%s\n' "${target}" > "${tmp_file}"
+  chmod "${STAMP_MODE}" -- "${tmp_file}"
+  mv -- "${tmp_file}" "${stamp}"
+  tmp_file=''
 }
 
-# @description Ensure tools + wrapper dir exist, then wrap every target.
+# @description Record one self-test result.
+# @arg $1 desc Case description.
+# @arg $2 ok "true" if the case passed.
+# @set failures Incremented when the case failed: self_test's local, which
+# bash's dynamic scope makes visible here.
+# @stdout One ok or FAIL line.
+function check() {
+  local -r desc="$1"
+  local -r ok="$2"
+  if [[ "${ok}" == 'true' ]]; then
+    printf 'ok   %s\n' "${desc}"
+  else
+    printf 'FAIL %s\n' "${desc}"
+    failures=$((failures + 1))
+  fi
+}
+
+# @description Run a command in a background subshell and record its exit
+# status and combined output. A function run left of || or && runs with set -e
+# off throughout, so an unguarded failing command would pass unseen; in the
+# background set -e applies as on a live run, and wait hands back the status.
+# The braces make a failing command fire the ERR trap as it does inside main.
+# The job arms the EXIT trap as main does, with its own copy of self_test_root
+# cleared so that trap cannot remove the suite's scratch directory.
+# @arg $@ command Command and its arguments.
+# @set rc Exit status of the command: self_test's local, reached through dynamic scope.
+# @set output Its stdout and stderr: self_test's local, reached the same way.
+function capture() {
+  local -r out_file="${self_test_root}/capture.out"
+  rc=0
+  {
+    self_test_root=''
+    trap cleanup EXIT
+    "$@"
+  } > "${out_file}" 2>&1 &
+  wait "$!" || rc=$?
+  output="$(< "${out_file}")"
+}
+
+# @description Make a case directory with an empty wrapper dir, profile bin dir,
+# and a directory standing for everything outside the wrapper dir.
+# @arg $1 dir Case directory to create.
+function make_case() {
+  local -r dir="$1"
+  mkdir --parents -- "${dir}/wrappers" "${dir}/profile/bin" "${dir}/outside"
+  printf 'store binary\n' > "${dir}/outside/store-binary"
+}
+
+# @description Give a case a wrapper and stamp for a name.
+# @arg $1 dir Case directory.
+# @arg $2 name Target binary name.
+function add_wrapper() {
+  local -r dir="$1"
+  local -r name="$2"
+  printf 'capped copy\n' > "${dir}/wrappers/${name}"
+  printf '%s\n' "${dir}/outside/store-binary" > "${dir}/wrappers/.${name}.src"
+}
+
+# @description Give a case a profile link for a name.
+# @arg $1 dir Case directory.
+# @arg $2 name Target binary name.
+function add_profile_link() {
+  local -r dir="$1"
+  local -r name="$2"
+  ln --symbolic -- "${dir}/outside/store-binary" "${dir}/profile/bin/${name}"
+}
+
+# @description Print "true" when neither the wrapper nor the stamp for a name
+# is left in a case's wrapper dir.
+# @arg $1 dir Case directory.
+# @arg $2 name Target binary name.
+function wrapper_gone() {
+  local -r dir="$1"
+  local -r name="$2"
+  if [[ ! -e "${dir}/wrappers/${name}" && ! -e "${dir}/wrappers/.${name}.src" ]]; then
+    printf '%s' 'true'
+  fi
+}
+
+# @description Print how many entries a directory holds, dot-named ones included.
+# @arg $1 dir Directory to count.
+function entry_count() {
+  local -r dir="$1"
+  list_entries "${dir}"
+  printf '%s' "${#listed_entries[@]}"
+}
+
+# @description Make a case directory for apply_caps with a stub setcap that
+# logs each call, answers -v with STUB_SETCAP_VERIFY_EXIT, and exits with
+# STUB_SETCAP_APPLY_EXIT when applying caps.
+# @arg $1 dir Case directory to create.
+function make_caps_case() {
+  local -r dir="$1"
+  make_case "${dir}"
+  cat > "${dir}/setcap" << 'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_SETCAP_LOG}"
+if [[ "$1" == '-v' ]]; then
+  exit "${STUB_SETCAP_VERIFY_EXIT}"
+fi
+exit "${STUB_SETCAP_APPLY_EXIT}"
+STUB
+  chmod "${STUB_MODE}" -- "${dir}/setcap"
+  printf '%s%s\n' "${ELF_HEADER}" 'fake binary' > "${dir}/outside/elf-binary"
+  ln --symbolic -- "${dir}/outside/elf-binary" "${dir}/profile/bin/${KEPT_NAME}"
+  : > "${STUB_SETCAP_LOG}"
+}
+
+# @description Run apply_caps on a case directory's fixtures for KEPT_NAME
+# through capture.
+# @arg $1 dir Case directory.
+# @set rc See capture.
+# @set output See capture.
+function run_apply_caps() {
+  local -r dir="$1"
+  capture apply_caps "${dir}/wrappers" "${dir}/profile/bin" "${dir}/setcap" "${KEPT_NAME}" "${TEST_CAPS}"
+}
+
+# @description Run the built-in test suite in a temp dir and exit. Every path is
+# a throwaway fixture: the real wrapper dir and nix profile are never touched.
 # @noargs
+# @exitcode 0 if every case passes, 1 otherwise.
+function self_test() {
+  local failures=0
+  local rc=0
+  local output=''
+  if ! self_test_root="$(mktemp --directory)"; then
+    log_err "${TMP_DIR_ERROR}"
+    exit 1
+  fi
+  local -r root="${self_test_root}"
+  local dir
+
+  dir="${root}/unlisted"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${UNLISTED_NAME}"
+  add_profile_link "${dir}" "${UNLISTED_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'removes wrapper not in TARGETS: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'removes wrapper not in TARGETS: wrapper and stamp removed' "$(wrapper_gone "${dir}" "${UNLISTED_NAME}")"
+  check 'removes wrapper not in TARGETS: logs each removal' \
+    "$([[ "${output}" == *"pruning ${dir}/wrappers/${UNLISTED_NAME}"*
+      && "${output}" == *"pruning ${dir}/wrappers/.${UNLISTED_NAME}.src"* ]] && printf '%s' 'true')"
+  check 'removes wrapper not in TARGETS: profile link untouched' \
+    "$([[ -L "${dir}/profile/bin/${UNLISTED_NAME}" ]] && printf '%s' 'true')"
+
+  dir="${root}/uninstalled"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${UNINSTALLED_NAME}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  ln --symbolic -- "${dir}/outside/missing-store-binary" "${dir}/profile/bin/${KEPT_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${UNINSTALLED_NAME}" "${KEPT_NAME}"
+  check 'removes wrapper whose profile link is gone: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'removes wrapper whose profile link is gone: wrapper and stamp removed' \
+    "$(wrapper_gone "${dir}" "${UNINSTALLED_NAME}")"
+  check 'removes wrapper whose profile link dangles: wrapper and stamp removed' \
+    "$(wrapper_gone "${dir}" "${KEPT_NAME}")"
+
+  dir="${root}/kept"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  add_profile_link "${dir}" "${KEPT_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${UNLISTED_NAME}" "${KEPT_NAME}"
+  check 'keeps listed installed wrapper: exits 0 silently' \
+    "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  check 'keeps listed installed wrapper: wrapper and stamp kept' \
+    "$([[ "$(< "${dir}/wrappers/${KEPT_NAME}")" == 'capped copy'
+      && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/outside"
+  make_case "${dir}"
+  printf 'keep me\n' > "${dir}/outside/${OUTSIDE_FILE}"
+  printf 'keep me\n' > "${dir}/${UNLISTED_NAME}"
+  ln --symbolic -- "${dir}/outside/${OUTSIDE_FILE}" "${dir}/wrappers/${UNLISTED_NAME}"
+  add_profile_link "${dir}" "${UNLISTED_NAME}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'touches nothing outside the dir: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: stray symlink removed' \
+    "$([[ ! -L "${dir}/wrappers/${UNLISTED_NAME}" ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: symlink target kept' \
+    "$([[ "$(< "${dir}/outside/${OUTSIDE_FILE}")" == 'keep me' ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: same-named sibling of the dir kept' \
+    "$([[ "$(< "${dir}/${UNLISTED_NAME}")" == 'keep me' ]] && printf '%s' 'true')"
+  check 'touches nothing outside the dir: profile link and store binary kept' \
+    "$([[ -L "${dir}/profile/bin/${UNLISTED_NAME}" && -f "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/stray"
+  make_case "${dir}"
+  printf 'partial copy\n' > "${dir}/wrappers/tmp.0a1b2c3d4e"
+  printf 'hidden\n' > "${dir}/wrappers/.hidden"
+  mkdir --parents -- "${dir}/wrappers/subdir"
+  printf 'nested\n' > "${dir}/wrappers/subdir/file"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'removes stray non-wrapper files: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'removes stray non-wrapper files: plain and dot-named files removed and logged' \
+    "$([[ ! -e "${dir}/wrappers/tmp.0a1b2c3d4e" && ! -e "${dir}/wrappers/.hidden"
+      && "${output}" == *"pruning ${dir}/wrappers/tmp.0a1b2c3d4e"*
+      && "${output}" == *"pruning ${dir}/wrappers/.hidden"* ]] && printf '%s' 'true')"
+  check 'leaves subdirectories alone' \
+    "$([[ "$(< "${dir}/wrappers/subdir/file")" == 'nested' && "${output}" != *subdir* ]] && printf '%s' 'true')"
+
+  dir="${root}/empty"
+  make_case "${dir}"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'empty wrapper dir: exits 0 silently' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+
+  dir="${root}/no-profile-bin"
+  make_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  add_wrapper "${dir}" "${UNLISTED_NAME}"
+  rmdir -- "${dir}/profile/bin"
+  capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
+  check 'missing profile bin dir: exits 0 with one WARN line naming it' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  "*"${dir}/profile/bin"* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
+  check 'missing profile bin dir: prunes nothing' \
+    "$([[ "$(entry_count "${dir}/wrappers")" -eq 4 ]] && printf '%s' 'true')"
+
+  export STUB_SETCAP_LOG="${root}/setcap.log"
+  export STUB_SETCAP_VERIFY_EXIT=1
+  export STUB_SETCAP_APPLY_EXIT=0
+
+  dir="${root}/caps-not-installed"
+  make_caps_case "${dir}"
+  rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
+  run_apply_caps "${dir}"
+  check 'not installed: exits 0 with an INFO skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"INFO  skip ${KEPT_NAME} (not installed)"* ]] && printf '%s' 'true')"
+  check 'not installed: nothing wrapped' \
+    "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-not-a-file-stale"
+  make_caps_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
+  ln --symbolic -- "${dir}/outside" "${dir}/profile/bin/${KEPT_NAME}"
+  run_apply_caps "${dir}"
+  check 'target not a file, stale wrapper: exits 0 with the WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
+      && printf '%s' 'true')"
+  check 'target not a file, stale wrapper: wrapper and stamp removed and logged' \
+    "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
+      && "${output}" == *"removing ${dir}/wrappers/${KEPT_NAME}"*
+      && "${output}" == *"removing ${dir}/wrappers/.${KEPT_NAME}.src"* ]] && printf '%s' 'true')"
+  check 'target not a file, stale wrapper: store files kept' \
+    "$([[ -f "${dir}/outside/store-binary" && -f "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-script-stale"
+  make_caps_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
+  run_apply_caps "${dir}"
+  check 'non-ELF target, stale wrapper: exits 0 with the WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
+      && printf '%s' 'true')"
+  check 'non-ELF target, stale wrapper: wrapper and stamp removed and logged' \
+    "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
+      && "${output}" == *"removing ${dir}/wrappers/${KEPT_NAME}"*
+      && "${output}" == *"removing ${dir}/wrappers/.${KEPT_NAME}.src"* ]] && printf '%s' 'true')"
+  check 'non-ELF target, stale wrapper: store files kept' \
+    "$([[ -f "${dir}/outside/store-binary" && -f "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-not-a-file"
+  make_caps_case "${dir}"
+  rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
+  ln --symbolic -- "${dir}/outside" "${dir}/profile/bin/${KEPT_NAME}"
+  run_apply_caps "${dir}"
+  check 'target not a file: exits 0 with a WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
+      && printf '%s' 'true')"
+  check 'target not a file: nothing wrapped' \
+    "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-script"
+  make_caps_case "${dir}"
+  printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
+  run_apply_caps "${dir}"
+  check 'non-ELF target: exits 0 with a WARN skip' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
+      && printf '%s' 'true')"
+  check 'non-ELF target: nothing wrapped' \
+    "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
+
+  dir="${root}/caps-new"
+  make_caps_case "${dir}"
+  run_apply_caps "${dir}"
+  check 'new wrapper: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'new wrapper: copy of the store binary, mode 755' \
+    "$(cmp --silent -- "${dir}/outside/elf-binary" "${dir}/wrappers/${KEPT_NAME}" \
+      && [[ "$(stat --format='%a' -- "${dir}/wrappers/${KEPT_NAME}")" == "${WRAPPER_MODE}" ]] && printf '%s' 'true')"
+  check 'new wrapper: stamp records the store path' \
+    "$([[ "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/elf-binary" ]] && printf '%s' 'true')"
+  check "new wrapper: stamp mode ${STAMP_MODE}" \
+    "$([[ "$(stat --format='%a' -- "${dir}/wrappers/.${KEPT_NAME}.src")" == "${STAMP_MODE}" ]] && printf '%s' 'true')"
+  check 'new wrapper: setcap applies the caps inside the wrapper dir' \
+    "$([[ "$(< "${STUB_SETCAP_LOG}")" == "${TEST_CAPS} ${dir}/wrappers/"* ]] && printf '%s' 'true')"
+  check 'new wrapper: nothing else left in the wrapper dir' \
+    "$([[ "$(entry_count "${dir}/wrappers")" -eq 2 ]] && printf '%s' 'true')"
+
+  : > "${STUB_SETCAP_LOG}"
+  STUB_SETCAP_VERIFY_EXIT=0
+  run_apply_caps "${dir}"
+  check 'current wrapper: exits 0 with an INFO up to date' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"INFO  ${KEPT_NAME} up to date"* ]] && printf '%s' 'true')"
+  check 'current wrapper: setcap only verifies' \
+    "$([[ "$(< "${STUB_SETCAP_LOG}")" == "-v ${TEST_CAPS} ${dir}/wrappers/${KEPT_NAME}" ]] && printf '%s' 'true')"
+
+  : > "${STUB_SETCAP_LOG}"
+  STUB_SETCAP_VERIFY_EXIT=1
+  run_apply_caps "${dir}"
+  check 'wrapper missing its caps: rewrapped' \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"wrapping ${KEPT_NAME}"*
+      && "$(< "${STUB_SETCAP_LOG}")" == *$'\n'"${TEST_CAPS} ${dir}/wrappers/"* ]] && printf '%s' 'true')"
+
+  printf '%s%s\n' "${ELF_HEADER}" 'new store binary' > "${dir}/outside/new-elf-binary"
+  ln --symbolic --force --no-dereference -- "${dir}/outside/new-elf-binary" "${dir}/profile/bin/${KEPT_NAME}"
+  STUB_SETCAP_VERIFY_EXIT=0
+  run_apply_caps "${dir}"
+  check 'store path changed: wrapper replaced and stamp updated' \
+    "$([[ "${rc}" -eq 0 && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/new-elf-binary" ]] \
+      && cmp --silent -- "${dir}/outside/new-elf-binary" "${dir}/wrappers/${KEPT_NAME}" && printf '%s' 'true')"
+
+  dir="${root}/caps-setcap-fails"
+  make_caps_case "${dir}"
+  add_wrapper "${dir}" "${KEPT_NAME}"
+  STUB_SETCAP_VERIFY_EXIT=1
+  STUB_SETCAP_APPLY_EXIT=1
+  run_apply_caps "${dir}"
+  STUB_SETCAP_APPLY_EXIT=0
+  check 'setcap fails: exits non-zero' "$([[ "${rc}" -ne 0 ]] && printf '%s' 'true')"
+  check 'setcap fails: previous wrapper and stamp kept' \
+    "$([[ "$(< "${dir}/wrappers/${KEPT_NAME}")" == 'capped copy'
+      && "$(< "${dir}/wrappers/.${KEPT_NAME}.src")" == "${dir}/outside/store-binary" ]] && printf '%s' 'true')"
+  check 'setcap fails: no temp file left' "$([[ "$(entry_count "${dir}/wrappers")" -eq 2 ]] && printf '%s' 'true')"
+
+  dir="${root}/list-entries"
+  make_case "${dir}"
+  # Called directly: shell options set in capture's job would not reach here.
+  list_entries "${dir}/wrappers"
+  check 'list_entries: dotglob and nullglob left off' \
+    "$(! shopt -q dotglob && ! shopt -q nullglob && printf '%s' 'true')"
+  shopt -s dotglob nullglob
+  list_entries "${dir}/wrappers"
+  check 'list_entries: dotglob and nullglob left on' \
+    "$(shopt -q dotglob && shopt -q nullglob && printf '%s' 'true')"
+  shopt -u dotglob nullglob
+
+  # argument validation (exit happens in capture's background subshell)
+  capture validate_args
+  check 'no arguments: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  capture validate_args "${SELF_TEST_FLAG}"
+  check '--self-test alone: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  local arg_case
+  for arg_case in '--selftest' '--help' ''; do
+    capture validate_args "${arg_case}"
+    check "argument '${arg_case}': exit ${EXIT_USAGE} with one usage line" \
+      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+        && printf '%s' 'true')"
+  done
+  capture validate_args "${SELF_TEST_FLAG}" extra
+  check "--self-test with an extra argument: exit ${EXIT_USAGE} with one usage line" \
+    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
+
+  # The suite itself, in capture's background subshell, where its scratch
+  # directory cannot be made: it stops before any case runs.
+  TMPDIR="${root}/does-not-exist" capture self_test
+  check 'self-test with an unwritable TMPDIR: exit 1 with one ERROR line and no ERR trap line' \
+    "$([[ "${rc}" -eq 1 && "${output}" == *"ERROR ${TMP_DIR_ERROR}"* && "${output}" != *'ERROR '*'ERROR '*
+      && "${output}" != *'error: line'* ]] && printf '%s' 'true')"
+
+  if ((failures > 0)); then
+    printf '\n%d case(s) failed\n' "${failures}"
+    exit 1
+  fi
+  printf '\nall cases passed\n'
+  exit 0
+}
+
+# @description Exit with a usage line unless the arguments are none or exactly
+# --self-test, so a mistyped flag cannot fall through to the live run.
+# @arg $@ args Command-line arguments of the script.
+# @stderr One usage line when an argument is not accepted.
+# @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
+function validate_args() {
+  if (($# == 0)); then
+    return 0
+  fi
+  if (($# == 1)) && [[ "$1" == "${SELF_TEST_FLAG}" ]]; then
+    return 0
+  fi
+  log_err "usage: nix-setcap [${SELF_TEST_FLAG}]"
+  exit "${EXIT_USAGE}"
+}
+
+# @description Ensure tools + wrapper dir exist, prune stale entries, then wrap
+#   every target, or run the self-test.
+# @arg $1 mode Optional --self-test.
 function main() {
+  trap cleanup EXIT
+  if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
+    self_test
+  fi
   if [[ ! -x "${SETCAP}" ]]; then
     log_err "missing ${SETCAP}"
     exit 1
@@ -89,11 +684,18 @@ function main() {
   mkdir --parents "${WRAPPER_DIR}"
 
   local entry name caps
+  local -a names=()
+  for entry in "${TARGETS[@]}"; do
+    names+=("${entry%% *}")
+  done
+  prune_wrappers "${WRAPPER_DIR}" "${PROFILE_BIN}" "${names[@]}"
+
   for entry in "${TARGETS[@]}"; do
     name="${entry%% *}"
     caps="${entry#* }"
-    apply_caps "${name}" "${caps}"
+    apply_caps "${WRAPPER_DIR}" "${PROFILE_BIN}" "${SETCAP}" "${name}" "${caps}"
   done
 }
 
+validate_args "$@"
 main "$@"

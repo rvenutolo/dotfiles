@@ -12,9 +12,14 @@
 # pointing into RFC 1918 space. AWS is used only for work, so routing every AWS
 # name to the work resolver loses nothing.
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 # Work routing domains, one per line. Kept in an age-encrypted file rather than
 # inline, since this repo is public.
@@ -25,26 +30,89 @@ readonly -a WORK_DOMAINS=(
 {{- end }}
 {{- end }}
 )
+# The interface the AWS client brings up.
+readonly VPN_INTERFACE='tun0'
 # The AWS client's catch-all routing domain; its arrival marks the client's push
 # as complete, and it is what this script removes.
 readonly CATCH_ALL='~.'
-# Up to ~5s of polling at 0.1s intervals.
+# Polling waits up to MAX_ATTEMPTS * POLL_INTERVAL_SECONDS for the catch-all.
 readonly MAX_ATTEMPTS=50
+readonly POLL_INTERVAL_SECONDS='0.1'
+readonly DIGITS='0123456789'
+readonly EXIT_USAGE=2
 
-# @description Header-free read of tun0's current routing domains.
-#   'resolvectl domain tun0' hard-wraps long domain lists across multiple
+# Set once main makes its temp directory; the EXIT trap removes it.
+tmp_dir=''
+# Set by read_domains: "true" when its resolvectl call failed.
+read_failed='false'
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Remove the temp directory, if one was made.
+# @noargs
+function cleanup() {
+  if [[ -n "${tmp_dir}" ]]; then
+    rm --recursive --force -- "${tmp_dir}"
+  fi
+}
+
+# @description Header-free read of the VPN interface's current routing domains.
+#   'resolvectl domain <interface>' hard-wraps long domain lists across multiple
 #   physical lines (at ~72 columns, even when piped), so a per-line parse would
 #   silently drop every domain past the wrap. Fold the output back into a single
 #   line first, then strip the "Link N (tun0): " header. This can never leak the
 #   header in as a bogus domain, and an empty list yields zero domains.
+#   A failed resolvectl call yields zero domains and sets read_failed, so the
+#   caller can retry it; its stderr is kept in the temp dir's resolvectl.err.
 # @noargs
-# @stdout One routing domain per line.
+# @set read_failed "true" when resolvectl failed, "false" otherwise.
+# Writes one routing domain per line to the temp dir's domains file.
 function read_domains() {
-  resolvectl domain tun0 \
-    | tr '\n' ' ' \
-    | sed --regexp-extended 's/^Link [0-9]+ \([^)]*\): //' \
+  if ! resolvectl domain "${VPN_INTERFACE}" > "${tmp_dir}/listing" 2> "${tmp_dir}/resolvectl.err"; then
+    read_failed='true'
+    : > "${tmp_dir}/domains"
+    return 0
+  fi
+  read_failed='false'
+  tr '\n' ' ' < "${tmp_dir}/listing" \
+    | sed --regexp-extended "s/^Link [${DIGITS}]+ \\([^)]*\\): //" \
     | tr ' ' '\n' \
-    | grep --invert-match '^$' || true
+    | { grep --invert-match '^$' || true; } > "${tmp_dir}/domains" # an empty domain list is not an error
 }
 
 # @description Succeed when the first argument equals any of the remaining ones.
@@ -69,7 +137,7 @@ function main() {
   local -r interface="$1"
   local -r action="$2"
 
-  if [[ "${interface}" != 'tun0' ]]; then
+  if [[ "${interface}" != "${VPN_INTERFACE}" ]]; then
     exit 0
   fi
 
@@ -80,17 +148,27 @@ function main() {
       ;;
   esac
 
-  if ! command -v resolvectl > /dev/null 2>&1; then
-    echo 'resolvectl not found' >&2
+  # With no work domains, the rewrite would drop the catch-all and route no
+  # work name to the VPN resolver.
+  if ((${#WORK_DOMAINS[@]} == 0)); then
+    log_err "no work routing domains rendered; leaving ${VPN_INTERFACE} DNS unchanged"
     exit 1
   fi
 
+  if ! command -v resolvectl > /dev/null 2>&1; then
+    log_err 'resolvectl not found'
+    exit 1
+  fi
+
+  trap cleanup EXIT
+  tmp_dir="$(mktemp --directory)"
   local -a domains=()
   local domain
 
   # Idempotent: already rewritten (no catch-all, every work domain present).
-  mapfile -t domains < <(read_domains)
-  if ! contains "${CATCH_ALL}" "${domains[@]}"; then
+  read_domains
+  mapfile -t domains < "${tmp_dir}/domains"
+  if [[ "${read_failed}" == 'false' ]] && ! contains "${CATCH_ALL}" "${domains[@]}"; then
     local missing=0
     for domain in "${WORK_DOMAINS[@]}"; do
       if ! contains "${domain}" "${domains[@]}"; then
@@ -104,16 +182,25 @@ function main() {
 
   # Race guard: the AWS --up script sets tun0 domains asynchronously. Wait for
   # its catch-all so the read-modify-write below can never lose pushed domains.
+  # A failed read is retried the same way.
   local attempt=1
-  while ! contains "${CATCH_ALL}" "${domains[@]}"; do
+  while [[ "${read_failed}" == 'true' ]] || ! contains "${CATCH_ALL}" "${domains[@]}"; do
     if ((attempt >= MAX_ATTEMPTS)); then
+      if [[ "${read_failed}" == 'true' ]]; then
+        local read_error
+        read_error="$(< "${tmp_dir}/resolvectl.err")"
+        readonly read_error
+        log_err "resolvectl domain ${VPN_INTERFACE} failed ${MAX_ATTEMPTS} times: ${read_error//$'\n'/ }"
+        exit 1
+      fi
       # Fail-safe: never write a list built from a push we did not see.
-      echo "tun0 never received ${CATCH_ALL}; leaving its DNS domains unchanged" >&2
+      log_warn "${VPN_INTERFACE} never received ${CATCH_ALL}; leaving its DNS domains unchanged"
       exit 0
     fi
-    sleep 0.1
+    sleep "${POLL_INTERVAL_SECONDS}"
     attempt=$((attempt + 1))
-    mapfile -t domains < <(read_domains)
+    read_domains
+    mapfile -t domains < "${tmp_dir}/domains"
   done
 
   # Keep what the client pushed (search domains), minus the catch-all and
@@ -128,9 +215,13 @@ function main() {
   done
   new_domains+=("${WORK_DOMAINS[@]}")
 
-  resolvectl domain tun0 "${new_domains[@]}"
-  resolvectl default-route tun0 false
+  resolvectl domain "${VPN_INTERFACE}" "${new_domains[@]}"
+  resolvectl default-route "${VPN_INTERFACE}" false
   resolvectl flush-caches
 }
 
+if (($# < 2)); then
+  log_err "usage: ${0##*/} <interface> <action>"
+  exit "${EXIT_USAGE}"
+fi
 main "$@"

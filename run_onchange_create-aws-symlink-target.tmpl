@@ -5,12 +5,69 @@
 # linked into the XDG cache dir; mkdir under a dangling link fails, so the
 # target must exist. Rendered from the same .paths value as the link so the two
 # cannot diverge. 0700 because the directory holds SSO tokens.
+# Runs from chezmoi apply on the first apply and whenever the rendered path
+# changes (run_onchange_).
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
 set -Eeuo pipefail
+shopt -s inherit_errexit
 IFS=$'\n\t'
-trap 'printf "error: line %s (exit %d): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
-readonly AWS_CACHE_DIR='{{ .chezmoi.homeDir }}/{{ .paths.xdg_cache_home }}/aws'
+readonly XDG_CACHE_DIR='{{ .chezmoi.homeDir }}/{{ .paths.xdg_cache_home }}'
+readonly AWS_CACHE_DIR="${XDG_CACHE_DIR}/aws"
+readonly AWS_CACHE_DIR_MODE='0700'
 
-mkdir --parents "${AWS_CACHE_DIR}"
-chmod 0700 "${AWS_CACHE_DIR}"
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
+function log() {
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
+}
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Create the AWS cache directory and restrict it to the owner.
+#   A new directory is created with its final mode, so it is never readable by
+#   others; chmod tightens one that already exists.
+# @noargs
+function main() {
+  if [[ ! -d "${AWS_CACHE_DIR}" ]]; then
+    mkdir --parents -- "${XDG_CACHE_DIR}"
+    mkdir --mode="${AWS_CACHE_DIR_MODE}" -- "${AWS_CACHE_DIR}"
+  fi
+  chmod "${AWS_CACHE_DIR_MODE}" -- "${AWS_CACHE_DIR}"
+}
+
+main "$@"

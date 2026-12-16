@@ -308,7 +308,7 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   system `shellcheck` for actionlint (below).
 - `.chezmoiignore` — paths in source state that should NOT be applied (`README.md`, `TODO`, `age.key.ENCRYPTED`), and `.config/claude`, which a second chezmoi instance owns (see "Claude Config")
 - `.chezmoiremove` — a templated list of target paths chezmoi deletes on apply, without a prompt. It must never list anything under `.config/claude` (see "Claude Config")
-- `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt` / `dnf` / `pacman`
+- `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt-get` / `dnf` / `pacman`, upgrading the system unattended first
 - `exact_dot_etc/` — config files applied to `~/.etc/` that may be wired into `/etc`. Chezmoi does NOT do the /etc wiring: files are selectively symlinked or copied into `/etc` by set-up scripts in the personal scripts repo (`${PERSONAL_PROJECTS_DIR}/scripts`, e.g. `scripts/set_up/pacman/copy-pacman-conf-file`). `find-etc-symlinks` reports which files are currently linked where
 
   `docker-daemon.json` and `systemd-resolved-docker-stub.conf` are a pair. On work
@@ -580,10 +580,29 @@ than by the repo they come from:
   `chezmoi execute-template` first, because it is a template), and
   `.chezmoiscripts/run_after_80-import-atuin-history.sh`.
   `chezmoi-claude-test` runs `.dev/chezmoi-claude.test.sh`, the suite for the
-  `chezmoi-claude` wrapper, and `encrypted-templates-env-test` runs
-  `.dev/check-encrypted-templates-env.test.sh`. These are the repo's own tests, not third-party
-  linters; a change to any of these scripts that breaks its suite fails the
-  commit.
+  `chezmoi-claude` wrapper, `encrypted-templates-env-test` runs
+  `.dev/check-encrypted-templates-env.test.sh`, and `get-keys-test` runs
+  `.dev/get-keys.test.sh`, which renders the get-keys bootstrap script and runs
+  it with stub `curl` and `age` under a scratch `HOME` (`script` supplies the
+  terminal the passphrase prompt needs). `install-packages-test` runs
+  `.dev/install-packages.test.sh`, which renders the package bootstrap script
+  once per distro family and runs it against a stub `sudo`. `validate-env-test`
+  runs `.dev/validate-env.test.sh`, which renders the distro-flag check with
+  overridden flags against a fixture os-release. `nix-setcap-self-test` runs
+  the `--self-test` table built into `exact_dot_etc/executable_nix-setcap.tmpl`,
+  rendered first like the Claude config script. `find-etc-symlinks-test` runs
+  `.dev/find-etc-symlinks.test.sh`, which runs a copy of `find-etc-symlinks`
+  from another directory against a stub `find-symlinks`. `ssh-add-unlock-test`
+  runs `.dev/ssh-add-unlock.test.sh`, which runs `ssh-add-unlock` with stub
+  `ssh-add`, `ssh-keygen`, and askpass commands. `vpn-dns-fix-test` runs
+  `.dev/network-manager-vpn-dns-fix.test.sh`, which renders the
+  NetworkManager VPN DNS script with placeholder domains in place of its
+  encrypted list, so it runs in CI and never decrypts, and runs it against a
+  stub `resolvectl`. `symlink-target-scripts-test` runs
+  `.dev/symlink-target-scripts.test.sh`, which runs the micro buffers and AWS
+  cache directory scripts under a scratch `HOME`. These are the
+  repo's own tests, not third-party linters; a change to any of these scripts
+  that breaks its suite fails the commit.
 
 Keep this list in step with the file: a hook nobody knows about is one nobody
 maintains.
