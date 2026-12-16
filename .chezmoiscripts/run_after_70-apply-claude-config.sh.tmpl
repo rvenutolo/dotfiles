@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 
-set -Eeuo pipefail
-IFS=$'\n\t'
-trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
-
 # Apply the private claude-config repo to the Claude config directory with a
 # second chezmoi instance that has its own source, config and destination.
 #
@@ -15,12 +11,28 @@ trap 'echo "error: line ${LINENO} (exit $?): ${BASH_COMMAND}" >&2' ERR
 # WARN and carries on with the clone as it is. The update never merges, rebases,
 # stashes or resets, and never prompts, so an apply cannot hang or rewrite local
 # commits. A failed `chezmoi init` or `chezmoi apply` fails this script.
+#
+# Runs with no arguments from chezmoi; --self-test runs the built-in suite
+# (the claude-config-apply-self-test pre-commit hook).
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
 readonly CLONE_DIR='{{ .chezmoi.homeDir }}/{{ .paths.personal_projects_dir }}/claude-config'
 readonly CONFIG_FILE='{{ .chezmoi.homeDir }}/{{ .paths.xdg_config_home }}/chezmoi-claude/chezmoi.toml'
 readonly DEST_DIR='{{ .chezmoi.homeDir }}/{{ .paths.xdg_config_home }}/claude'
+readonly CLONE_REPO='rvenutolo/claude-config'
+readonly PRIMARY_BRANCH='main'
 readonly PULL_TIMEOUT_SECONDS=20
 readonly SSH_CONNECT_TIMEOUT_SECONDS=5
+readonly EXIT_USAGE=2
+readonly SELF_TEST_FLAG='--self-test'
 # A git hook exports variables such as GIT_DIR that redirect git to another
 # repository; inherited here, they would aim every git call below at the wrong
 # repo, so they are unset. The command prefix starts with the env word itself
@@ -29,17 +41,62 @@ readonly -a CLEAN_GIT=(
   env --unset=GIT_DIR --unset=GIT_WORK_TREE --unset=GIT_INDEX_FILE
   --unset=GIT_OBJECT_DIRECTORY --unset=GIT_COMMON_DIR --unset=GIT_PREFIX git
 )
-# Set once the self-test makes its scratch directory; the EXIT trap removes it.
-SELF_TEST_ROOT=''
+# Self-test fixtures: the file every fixture repo starts with, the branch a
+# clone is moved to, the file and commit the remote gains ahead of the clone,
+# the mode of the stub commands, and how log writes the WARN level.
+readonly FIXTURE_FILE='file.txt'
+readonly FIXTURE_BRANCH='topic'
+readonly UPSTREAM_COMMIT='two'
+readonly STUB_MODE='755'
+readonly WARN_FIELD='WARN  '
 
-# @description Log a timestamped message to stderr.
-# @arg $1 level Severity label (INFO, WARN).
-# @arg $2 message Text to log.
+# Set once the self-test makes its scratch directory; the EXIT trap removes it.
+self_test_root=''
+
+# @description Write one timestamped, levelled line to stderr.
+# @arg $1 level Severity label (INFO, WARN, ERROR).
+# @arg $2 message Message body.
+# @stderr The line.
 function log() {
-  printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
+  local -r level="$1"
+  local -r message="$2"
+  local timestamp
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  readonly timestamp
+  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
 }
-function log::info() { log 'INFO' "$*"; }
-function log::warn() { log 'WARN' "$*"; }
+
+# @description Log at INFO level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_info() {
+  local -r message="$1"
+  log 'INFO' "${message}"
+}
+
+# @description Log at WARN level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_warn() {
+  local -r message="$1"
+  log 'WARN' "${message}"
+}
+
+# @description Log at ERROR level.
+# @arg $1 message Message body.
+# @stderr The line.
+function log_err() {
+  local -r message="$1"
+  log 'ERROR' "${message}"
+}
+
+# @description Remove the self-test's scratch directory, if one is left.
+# @noargs
+function cleanup() {
+  if [[ -n "${self_test_root}" ]]; then
+    rm --recursive --force -- "${self_test_root}"
+  fi
+}
 
 # @description Run git in a clone, immune to inherited repo-redirecting variables.
 # @arg $1 clone_dir Path to the git clone.
@@ -57,25 +114,27 @@ function clone_git() {
 function update_clone() {
   local -r clone_dir="$1"
   if ! clone_git "${clone_dir}" rev-parse --git-dir > /dev/null 2>&1; then
-    log::warn "claude-config: ${clone_dir} is not a git repository; not updating"
+    log_warn "claude-config: ${clone_dir} is not a git repository; not updating"
     return 0
   fi
   local branch
   if ! branch="$(clone_git "${clone_dir}" symbolic-ref --short HEAD 2> /dev/null)"; then
-    log::warn "claude-config: ${clone_dir} has a detached HEAD; not updating"
+    log_warn "claude-config: ${clone_dir} has a detached HEAD; not updating"
     return 0
   fi
-  if [[ "${branch}" != 'main' ]]; then
-    log::warn "claude-config: ${clone_dir} is on branch ${branch}, not main; not updating"
+  readonly branch
+  if [[ "${branch}" != "${PRIMARY_BRANCH}" ]]; then
+    log_warn "claude-config: ${clone_dir} is on branch ${branch}, not ${PRIMARY_BRANCH}; not updating"
     return 0
   fi
   local changes
   if ! changes="$(clone_git "${clone_dir}" status --porcelain 2>&1)"; then
-    log::warn "claude-config: cannot read git status of ${clone_dir}: ${changes//$'\n'/ }; not updating"
+    log_warn "claude-config: cannot read git status of ${clone_dir}: ${changes//$'\n'/ }; not updating"
     return 0
   fi
+  readonly changes
   if [[ -n "${changes}" ]]; then
-    log::warn "claude-config: ${clone_dir} has uncommitted changes; not updating"
+    log_warn "claude-config: ${clone_dir} has uncommitted changes; not updating"
     return 0
   fi
   # No prompts and bounded waits: an unreachable remote must not hang an apply.
@@ -85,8 +144,9 @@ function update_clone() {
       GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=${SSH_CONNECT_TIMEOUT_SECONDS}" \
       timeout "${PULL_TIMEOUT_SECONDS}" "${CLEAN_GIT[@]}" -C "${clone_dir}" pull --ff-only 2>&1
   )"; then
-    log::warn "claude-config: fast-forward pull failed in ${clone_dir}: ${pull_output//$'\n'/ }"
+    log_warn "claude-config: fast-forward pull failed in ${clone_dir}: ${pull_output//$'\n'/ }"
   fi
+  readonly pull_output
   return 0
 }
 
@@ -100,17 +160,18 @@ function apply_claude_config() {
   local -r config_file="$2"
   local -r dest_dir="$3"
   if [[ ! -d "${clone_dir}" ]]; then
-    log::warn "claude-config: ${clone_dir} is missing; skipping. Create it with: gh repo clone rvenutolo/claude-config ${clone_dir}"
+    local -r clone_command="gh repo clone ${CLONE_REPO} ${clone_dir}"
+    log_warn "claude-config: ${clone_dir} is missing; skipping. Create it with: ${clone_command}"
     return 0
   fi
   update_clone "${clone_dir}"
   if ! chezmoi init --config "${config_file}" --config-path "${config_file}" \
     --source "${clone_dir}" --destination "${dest_dir}"; then
-    log::warn 'claude-config: chezmoi init failed; not applying'
+    log_warn 'claude-config: chezmoi init failed; not applying'
     return 1
   fi
   if ! chezmoi apply --config "${config_file}" --source "${clone_dir}" --destination "${dest_dir}"; then
-    log::warn 'claude-config: chezmoi apply failed'
+    log_warn 'claude-config: chezmoi apply failed'
     return 1
   fi
 }
@@ -118,27 +179,32 @@ function apply_claude_config() {
 # @description Record one self-test result.
 # @arg $1 desc Case description.
 # @arg $2 ok "true" if the case passed.
+# @set failures Incremented when the case failed: self_test's local, which
+# bash's dynamic scope makes visible here.
+# @stdout One ok or FAIL line.
 function check() {
-  if [[ "$2" == 'true' ]]; then
-    printf 'ok   %s\n' "$1"
+  local -r desc="$1"
+  local -r ok="$2"
+  if [[ "${ok}" == 'true' ]]; then
+    printf 'ok   %s\n' "${desc}"
   else
-    printf 'FAIL %s\n' "$1"
+    printf 'FAIL %s\n' "${desc}"
     failures=$((failures + 1))
   fi
 }
 
 # @description Build a bare remote, a seed clone that pushes to it, and a clone
-# under test, all with one commit on main.
+# under test, all with one commit on PRIMARY_BRANCH.
 # @arg $1 dir Case directory to create.
 function make_fixture() {
   local -r dir="$1"
   mkdir --parents -- "${dir}"
-  git init --quiet --bare --initial-branch=main "${dir}/remote.git"
+  git init --quiet --bare --initial-branch="${PRIMARY_BRANCH}" "${dir}/remote.git"
   git clone --quiet "${dir}/remote.git" "${dir}/seed" 2> /dev/null
-  printf 'one\n' > "${dir}/seed/file.txt"
-  git -C "${dir}/seed" add file.txt # -C: no long-form equivalent
+  printf 'one\n' > "${dir}/seed/${FIXTURE_FILE}"
+  git -C "${dir}/seed" add -- "${FIXTURE_FILE}" # -C: no long-form equivalent
   git -C "${dir}/seed" commit --quiet --message 'one'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
   git clone --quiet "${dir}/remote.git" "${dir}/clone" 2> /dev/null
 }
 
@@ -157,20 +223,24 @@ function commit_file() {
 # @arg $1 repo Repo path.
 # @arg $2 ref Ref name.
 function sha_of() {
-  git -C "$1" rev-parse "$2"
+  local -r repo="$1"
+  local -r ref="$2"
+  git -C "${repo}" rev-parse "${ref}"
 }
 
-# @description Run a command in a background subshell and record its exit
-# status and combined output. A function run left of || or && runs with set -e
-# off throughout, so an unguarded failing command would pass unseen; in the
-# background set -e applies as on a live apply, and wait hands back the status.
+# @description Run a command in a background subshell, with the stub commands
+# first on its PATH, and record its exit status and combined output. A function
+# run left of || or && runs with set -e off throughout, so an unguarded failing
+# command would pass unseen; in the background set -e applies as on a live
+# apply, and wait hands back the status, which is the result under test.
 # @arg $@ command Command and its arguments.
 # @set rc Exit status of the command: self_test's local, reached through dynamic scope.
 # @set output Its stdout and stderr: self_test's local, reached the same way.
 function capture() {
-  local -r out_file="${SELF_TEST_ROOT}/capture.out"
+  local -r out_file="${self_test_root}/capture.out"
   rc=0
-  "$@" > "${out_file}" 2>&1 &
+  # The stubs shadow the real chezmoi and timeout for this command only.
+  PATH="${self_test_root}/bin:${PATH}" "$@" > "${out_file}" 2>&1 &
   wait "$!" || rc=$?
   output="$(< "${out_file}")"
 }
@@ -178,41 +248,43 @@ function capture() {
 # @description Run apply_claude_config on a case directory through capture,
 # with a fresh stub log.
 # @arg $1 dir Case directory holding a clone.
+# @set rc See capture.
+# @set output See capture.
 function run_apply() {
+  local -r dir="$1"
   : > "${STUB_CHEZMOI_LOG}"
-  capture apply_claude_config "$1/clone" "${CFG}" "${DEST}"
+  capture apply_claude_config "${dir}/clone" "${cfg}" "${dest}"
 }
 
 # @description Print true when the stub log holds init then apply, both naming
-# the clone as source and the destination.
+# the clone as source and the destination. Reads cfg and dest, self_test's
+# locals, through dynamic scope.
 # @arg $1 dir Case directory holding a clone.
 function init_then_apply_logged() {
-  local -r expected="init --config ${CFG} --config-path ${CFG} --source $1/clone --destination ${DEST}
-apply --config ${CFG} --source $1/clone --destination ${DEST}"
+  local -r dir="$1"
+  local -r expected="init --config ${cfg} --config-path ${cfg} --source ${dir}/clone --destination ${dest}
+apply --config ${cfg} --source ${dir}/clone --destination ${dest}"
   if [[ "$(< "${STUB_CHEZMOI_LOG}")" == "${expected}" ]]; then
-    echo true
+    printf '%s' 'true'
   fi
 }
 
 # @description Run the built-in test suite in a temp dir and exit. No real
 # clone, config or chezmoi state is touched: chezmoi is a stub and every repo is
 # throwaway.
+# @noargs
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
-  failures=0
-  local root
-  root="$(mktemp --directory)"
-  SELF_TEST_ROOT="${root}"
-  trap 'rm --recursive --force -- "${SELF_TEST_ROOT:?}"' EXIT
+  local failures=0
+  self_test_root="$(mktemp --directory)"
+  local -r root="${self_test_root}"
   # Keep git from discovering a repo above the scratch directory.
   export GIT_CEILING_DIRECTORIES="${root}"
   mkdir --parents -- "${root}/bin"
-  # Resolved before PATH changes so the timeout stub can hand over to the real one.
+  # The real timeout, for the timeout stub to hand over to.
   STUB_REAL_TIMEOUT="$(command -v timeout)"
   export STUB_REAL_TIMEOUT
   export STUB_TIMEOUT_LOG="${root}/timeout.log"
-  # The stub must shadow the real chezmoi; the change lives only in this process.
-  PATH="${root}/bin:${PATH}"
   export STUB_CHEZMOI_LOG="${root}/chezmoi.log"
   export STUB_CHEZMOI_INIT_EXIT=0 STUB_CHEZMOI_APPLY_EXIT=0
   # A commit hook runs with GIT_INDEX_FILE and friends pointing at the committing
@@ -223,18 +295,22 @@ function self_test() {
   # update_clone stopped setting it.
   unset GIT_TERMINAL_PROMPT GIT_SSH_COMMAND
   # No dependence on the user's git config (signing, identity, hooks).
-  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-  export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
-  export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+  export GIT_CONFIG_GLOBAL='/dev/null' GIT_CONFIG_NOSYSTEM=1
+  export GIT_AUTHOR_NAME='test' GIT_AUTHOR_EMAIL='test@example.invalid'
+  export GIT_COMMITTER_NAME='test' GIT_COMMITTER_EMAIL='test@example.invalid'
   cat > "${root}/bin/chezmoi" << 'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${STUB_CHEZMOI_LOG}"
 case "$1" in
   init) exit "${STUB_CHEZMOI_INIT_EXIT}" ;;
   apply) exit "${STUB_CHEZMOI_APPLY_EXIT}" ;;
+  *)
+    printf 'chezmoi stub: unexpected command %s\n' "$1" >&2
+    exit 1
+    ;;
 esac
 STUB
-  chmod 0755 "${root}/bin/chezmoi"
+  chmod -- "${STUB_MODE}" "${root}/bin/chezmoi"
   # Records what the pull's hang protections hand to timeout, then runs the real
   # timeout so the pull still happens.
   cat > "${root}/bin/timeout" << 'STUB'
@@ -247,81 +323,94 @@ STUB
 } >> "${STUB_TIMEOUT_LOG}"
 exec "${STUB_REAL_TIMEOUT}" "$@"
 STUB
-  chmod 0755 "${root}/bin/timeout"
-  CFG="${root}/cfg/chezmoi.toml"
-  DEST="${root}/dest"
-  local dir before rc output
+  chmod -- "${STUB_MODE}" "${root}/bin/timeout"
+  local -r cfg="${root}/cfg/chezmoi.toml"
+  local -r dest="${root}/dest"
+  local dir
+  local before
+  local rc
+  local output
 
   # clone dir absent
   : > "${STUB_CHEZMOI_LOG}"
-  capture apply_claude_config "${root}/absent" "${CFG}" "${DEST}"
-  check 'absent clone: exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
+  capture apply_claude_config "${root}/absent" "${cfg}" "${dest}"
+  check 'absent clone: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
   check 'absent clone: WARN names path and gh repo clone hint' \
-    "$([[ "${output}" == *WARN*"${root}/absent"*"gh repo clone rvenutolo/claude-config ${root}/absent"* ]] && echo true)"
-  check 'absent clone: chezmoi not run' "$([[ ! -s "${STUB_CHEZMOI_LOG}" ]] && echo true)"
+    "$([[ "${output}" == *"${WARN_FIELD}"*"${root}/absent"*"gh repo clone ${CLONE_REPO} ${root}/absent"* ]] \
+      && printf '%s' 'true')"
+  check 'absent clone: chezmoi not run' "$([[ ! -s "${STUB_CHEZMOI_LOG}" ]] && printf '%s' 'true')"
 
   # clean main, remote one commit ahead
   dir="${root}/ff"
   make_fixture "${dir}"
-  commit_file "${dir}/seed" 'two'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
+  commit_file "${dir}/seed" "${UPSTREAM_COMMIT}"
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
   : > "${STUB_TIMEOUT_LOG}"
   run_apply "${dir}"
-  check 'clean main behind: exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
+  check 'clean main behind: exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
   check 'clean main behind: fast-forwarded to remote HEAD' \
-    "$([[ "$(sha_of "${dir}/clone" HEAD)" == "$(sha_of "${dir}/remote.git" main)" ]] && echo true)"
-  check 'clean main behind: no WARN' "$([[ "${output}" != *WARN* ]] && echo true)"
+    "$([[ "$(sha_of "${dir}/clone" HEAD)" == "$(sha_of "${dir}/remote.git" "${PRIMARY_BRANCH}")" ]] \
+      && printf '%s' 'true')"
+  check 'clean main behind: no WARN' "$([[ "${output}" != *"${WARN_FIELD}"* ]] && printf '%s' 'true')"
   check 'clean main behind: init then apply with source and destination' "$(init_then_apply_logged "${dir}")"
   check 'init passes --config and --config-path' \
-    "$(grep --quiet --fixed-strings -- "init --config ${CFG} --config-path ${CFG} " "${STUB_CHEZMOI_LOG}" && echo true)"
+    "$(grep --quiet --fixed-strings -- "init --config ${cfg} --config-path ${cfg} " "${STUB_CHEZMOI_LOG}" \
+      && printf '%s' 'true')"
   check 'pull runs under timeout with the configured duration' \
-    "$(grep --quiet --line-regexp --fixed-strings -- "duration=${PULL_TIMEOUT_SECONDS}" "${STUB_TIMEOUT_LOG}" && echo true)"
+    "$(grep --quiet --line-regexp --fixed-strings -- "duration=${PULL_TIMEOUT_SECONDS}" "${STUB_TIMEOUT_LOG}" \
+      && printf '%s' 'true')"
   check 'pull is the git pull --ff-only call under timeout' \
-    "$(grep --quiet --line-regexp -- "command=${PULL_TIMEOUT_SECONDS} .* git -C ${dir}/clone pull --ff-only" "${STUB_TIMEOUT_LOG}" && echo true)"
+    "$(grep --quiet --line-regexp -- "command=${PULL_TIMEOUT_SECONDS} .* git -C ${dir}/clone pull --ff-only" \
+      "${STUB_TIMEOUT_LOG}" && printf '%s' 'true')"
   check 'pull disables terminal prompts' \
-    "$(grep --quiet --line-regexp --fixed-strings -- 'prompt=0' "${STUB_TIMEOUT_LOG}" && echo true)"
+    "$(grep --quiet --line-regexp --fixed-strings -- 'prompt=0' "${STUB_TIMEOUT_LOG}" && printf '%s' 'true')"
   check 'pull ssh runs in batch mode' \
-    "$(grep --quiet --line-regexp -- 'ssh=.*BatchMode=yes.*' "${STUB_TIMEOUT_LOG}" && echo true)"
+    "$(grep --quiet --line-regexp -- 'ssh=.*BatchMode=yes.*' "${STUB_TIMEOUT_LOG}" && printf '%s' 'true')"
   check 'pull ssh connect timeout is configured' \
-    "$(grep --quiet --extended-regexp -- "^ssh=.*ConnectTimeout=${SSH_CONNECT_TIMEOUT_SECONDS}( .*)?$" "${STUB_TIMEOUT_LOG}" && echo true)"
+    "$(grep --quiet --extended-regexp -- "^ssh=.*ConnectTimeout=${SSH_CONNECT_TIMEOUT_SECONDS}( .*)?$" \
+      "${STUB_TIMEOUT_LOG}" && printf '%s' 'true')"
 
   # dirty tree
   dir="${root}/dirty"
   make_fixture "${dir}"
-  commit_file "${dir}/seed" 'two'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
-  printf 'edited\n' > "${dir}/clone/file.txt"
+  commit_file "${dir}/seed" "${UPSTREAM_COMMIT}"
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
+  printf 'edited\n' > "${dir}/clone/${FIXTURE_FILE}"
   printf 'new\n' > "${dir}/clone/untracked.txt"
   before="$(sha_of "${dir}/clone" HEAD)"
   run_apply "${dir}"
-  check 'dirty tree: WARN' "$([[ "${output}" == *WARN*uncommitted* ]] && echo true)"
-  check 'dirty tree: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && echo true)"
+  check 'dirty tree: WARN' "$([[ "${output}" == *"${WARN_FIELD}"*uncommitted* ]] && printf '%s' 'true')"
+  check 'dirty tree: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && printf '%s' 'true')"
   check 'dirty tree: local edits kept' \
-    "$([[ "$(< "${dir}/clone/file.txt")" == 'edited' && -f "${dir}/clone/untracked.txt" ]] && echo true)"
+    "$([[ "$(< "${dir}/clone/${FIXTURE_FILE}")" == 'edited' && -f "${dir}/clone/untracked.txt" ]] \
+      && printf '%s' 'true')"
   check 'dirty tree: init then apply' "$(init_then_apply_logged "${dir}")"
 
   # on a branch other than main
   dir="${root}/topic"
   make_fixture "${dir}"
-  git -C "${dir}/clone" checkout --quiet -b topic
-  commit_file "${dir}/seed" 'two'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
+  git -C "${dir}/clone" switch --quiet --create "${FIXTURE_BRANCH}"
+  commit_file "${dir}/seed" "${UPSTREAM_COMMIT}"
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
   before="$(sha_of "${dir}/clone" HEAD)"
   run_apply "${dir}"
-  check 'topic branch: WARN' "$([[ "${output}" == *WARN*'is on branch topic, not main'* ]] && echo true)"
-  check 'topic branch: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && echo true)"
+  check 'topic branch: WARN' \
+    "$([[ "${output}" == *"${WARN_FIELD}"*"is on branch ${FIXTURE_BRANCH}, not ${PRIMARY_BRANCH}"* ]] \
+      && printf '%s' 'true')"
+  check 'topic branch: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && printf '%s' 'true')"
   check 'topic branch: init then apply' "$(init_then_apply_logged "${dir}")"
 
   # detached HEAD
   dir="${root}/detached"
   make_fixture "${dir}"
   git -C "${dir}/clone" checkout --quiet --detach
-  commit_file "${dir}/seed" 'two'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
+  commit_file "${dir}/seed" "${UPSTREAM_COMMIT}"
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
   before="$(sha_of "${dir}/clone" HEAD)"
   run_apply "${dir}"
-  check 'detached HEAD: WARN' "$([[ "${output}" == *WARN*'has a detached HEAD'* ]] && echo true)"
-  check 'detached HEAD: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && echo true)"
+  check 'detached HEAD: WARN' "$([[ "${output}" == *"${WARN_FIELD}"*'has a detached HEAD'* ]] && printf '%s' 'true')"
+  check 'detached HEAD: HEAD unchanged' \
+    "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && printf '%s' 'true')"
   check 'detached HEAD: init then apply' "$(init_then_apply_logged "${dir}")"
 
   # diverged
@@ -329,13 +418,13 @@ STUB
   make_fixture "${dir}"
   commit_file "${dir}/clone" 'local'
   commit_file "${dir}/seed" 'remote'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
   before="$(sha_of "${dir}/clone" HEAD)"
   run_apply "${dir}"
-  check 'diverged: WARN' "$([[ "${output}" == *WARN*'fast-forward pull failed'* ]] && echo true)"
-  check 'diverged: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && echo true)"
+  check 'diverged: WARN' "$([[ "${output}" == *"${WARN_FIELD}"*'fast-forward pull failed'* ]] && printf '%s' 'true')"
+  check 'diverged: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && printf '%s' 'true')"
   check 'diverged: no merge commit' \
-    "$([[ "$(git -C "${dir}/clone" rev-list --merges --count HEAD)" == '0' ]] && echo true)"
+    "$([[ "$(git -C "${dir}/clone" rev-list --merges --count HEAD)" == '0' ]] && printf '%s' 'true')"
   check 'diverged: init then apply' "$(init_then_apply_logged "${dir}")"
 
   # remote URL points at a missing path
@@ -344,54 +433,63 @@ STUB
   git -C "${dir}/clone" remote set-url origin "${root}/no-such-remote.git"
   before="$(sha_of "${dir}/clone" HEAD)"
   capture update_clone "${dir}/clone"
-  check 'missing remote: update_clone exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
-  check 'missing remote: update_clone WARNs the failed pull' "$([[ "${output}" == *WARN*'fast-forward pull failed'* ]] && echo true)"
+  check 'missing remote: update_clone exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'missing remote: update_clone WARNs the failed pull' \
+    "$([[ "${output}" == *"${WARN_FIELD}"*'fast-forward pull failed'* ]] && printf '%s' 'true')"
   run_apply "${dir}"
-  check 'missing remote: HEAD unchanged' "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && echo true)"
+  check 'missing remote: HEAD unchanged' \
+    "$([[ "$(sha_of "${dir}/clone" HEAD)" == "${before}" ]] && printf '%s' 'true')"
   check 'missing remote: init then apply' "$(init_then_apply_logged "${dir}")"
 
   # clone dir that is not a git repository
   dir="${root}/notgit"
   mkdir --parents -- "${dir}/clone"
   capture update_clone "${dir}/clone"
-  check 'not a git repo: update_clone exits 0' "$([[ "${rc}" -eq 0 ]] && echo true)"
-  check 'not a git repo: WARN names the reason' "$([[ "${output}" == *WARN*'is not a git repository'* ]] && echo true)"
+  check 'not a git repo: update_clone exits 0' "$([[ "${rc}" -eq 0 ]] && printf '%s' 'true')"
+  check 'not a git repo: WARN names the reason' \
+    "$([[ "${output}" == *"${WARN_FIELD}"*'is not a git repository'* ]] && printf '%s' 'true')"
   run_apply "${dir}"
   check 'not a git repo: init then apply' "$(init_then_apply_logged "${dir}")"
 
   # inherited repo-redirecting git variables
   dir="${root}/gitenv"
   make_fixture "${dir}"
-  commit_file "${dir}/seed" 'two'
-  git -C "${dir}/seed" push --quiet origin main 2> /dev/null
+  commit_file "${dir}/seed" "${UPSTREAM_COMMIT}"
+  git -C "${dir}/seed" push --quiet origin "${PRIMARY_BRANCH}" 2> /dev/null
   GIT_DIR="${root}/no-such-git-dir" GIT_WORK_TREE="${root}/no-such-tree" GIT_INDEX_FILE="${root}/no-such-index" \
     update_clone "${dir}/clone" 2> /dev/null
   check 'inherited GIT_DIR: clean main still fast-forwarded' \
-    "$([[ "$(sha_of "${dir}/clone" HEAD)" == "$(sha_of "${dir}/remote.git" main)" ]] && echo true)"
+    "$([[ "$(sha_of "${dir}/clone" HEAD)" == "$(sha_of "${dir}/remote.git" "${PRIMARY_BRANCH}")" ]] \
+      && printf '%s' 'true')"
 
   # failing chezmoi
   dir="${root}/failures"
   make_fixture "${dir}"
   STUB_CHEZMOI_INIT_EXIT=1 run_apply "${dir}"
-  check 'init fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && echo true)"
+  check 'init fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && printf '%s' 'true')"
   check 'init fails: init logged, apply never run' \
-    "$([[ "$(< "${STUB_CHEZMOI_LOG}")" == init\ * && "$(< "${STUB_CHEZMOI_LOG}")" != *apply* ]] && echo true)"
+    "$([[ "$(< "${STUB_CHEZMOI_LOG}")" == init\ * && "$(< "${STUB_CHEZMOI_LOG}")" != *apply* ]] \
+      && printf '%s' 'true')"
   STUB_CHEZMOI_APPLY_EXIT=1 run_apply "${dir}"
-  check 'apply fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && echo true)"
+  check 'apply fails: non-zero exit' "$([[ "${rc}" -ne 0 ]] && printf '%s' 'true')"
   check 'apply fails: init and apply both ran' "$(init_then_apply_logged "${dir}")"
 
   # argument validation (exit happens in capture's background subshell)
   capture validate_args
-  check 'no arguments: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && echo true)"
-  capture validate_args --self-test
-  check '--self-test alone: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && echo true)"
+  check 'no arguments: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
+  capture validate_args "${SELF_TEST_FLAG}"
+  check '--self-test alone: accepted' "$([[ "${rc}" -eq 0 && -z "${output}" ]] && printf '%s' 'true')"
   local arg_case
   for arg_case in '--selftest' '--help' ''; do
     capture validate_args "${arg_case}"
-    check "argument '${arg_case}': exit 2 with usage" "$([[ "${rc}" -eq 2 && "${output}" == usage:* ]] && echo true)"
+    check "argument '${arg_case}': exit ${EXIT_USAGE} with one usage line" \
+      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+        && printf '%s' 'true')"
   done
-  capture validate_args --self-test extra
-  check '--self-test with an extra argument: exit 2 with usage' "$([[ "${rc}" -eq 2 && "${output}" == usage:* ]] && echo true)"
+  capture validate_args "${SELF_TEST_FLAG}" extra
+  check "--self-test with an extra argument: exit ${EXIT_USAGE} with one usage line" \
+    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+      && printf '%s' 'true')"
 
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
@@ -401,31 +499,32 @@ STUB
   exit 0
 }
 
-# @description Reject any argument other than a lone --self-test, so a mistyped
-# flag cannot fall through to the live apply.
+# @description Exit with a usage line unless the arguments are none or exactly
+# --self-test, so a mistyped flag cannot fall through to the live apply.
 # @arg $@ args Command-line arguments of the script.
-# @stderr One-line usage message when an argument is not accepted.
+# @stderr One usage line when an argument is not accepted.
 # @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
 function validate_args() {
   if (($# == 0)); then
     return 0
   fi
-  if (($# == 1)) && [[ "$1" == '--self-test' ]]; then
+  if (($# == 1)) && [[ "$1" == "${SELF_TEST_FLAG}" ]]; then
     return 0
   fi
-  printf 'usage: run_after_70-apply-claude-config.sh [--self-test]\n' >&2
-  exit 2
+  log_err "usage: run_after_70-apply-claude-config.sh [${SELF_TEST_FLAG}]"
+  exit "${EXIT_USAGE}"
 }
 
 # @description Apply the claude-config instance, or run the self-test.
-# @arg $@ args Nothing, or --self-test.
-# @exitcode 0 on success, 2 for an unexpected argument, non-zero when init or apply fails.
+# @arg $1 mode Optional --self-test.
+# @exitcode 0 on success, non-zero when init or apply fails, 1 when the self-test fails.
 function main() {
-  validate_args "$@"
-  if [[ "${1:-}" == '--self-test' ]]; then
+  trap cleanup EXIT
+  if [[ "${1:-}" == "${SELF_TEST_FLAG}" ]]; then
     self_test
   fi
   apply_claude_config "${CLONE_DIR}" "${CONFIG_FILE}" "${DEST_DIR}"
 }
 
+validate_args "$@"
 main "$@"
