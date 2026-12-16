@@ -36,7 +36,8 @@ function main() {
   local block_has_digest='false'
   local block_url_seen='false'
   local line
-  while IFS= read -r line; do
+  # The `|| [[ -n ... ]]` keeps a last line that has no trailing newline.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
     if [[ "${line}" == '# renovate:'* ]]; then
       if [[ -n "${block_comment}" && "${block_has_digest}" == 'false' ]]; then
         printf 'no digest in url after: %s\n' "${block_comment}" >&2
