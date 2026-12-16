@@ -75,6 +75,7 @@ readonly -a ORPHAN_SHA_LINES=(
 readonly REPOINT_MSG='pin repointed under unchanged version'
 readonly CANNOT_READ_MSG='cannot read'
 readonly NO_FILES_MSG='no scanned files'
+readonly NO_HEAD_PINS_MSG='no pins on the head side'
 readonly TWO_PINS_BANNER='2 pin(s) across 2 file(s)'
 readonly ONE_PIN='1 pin(s)'
 
@@ -951,6 +952,17 @@ function case_zero_base_files() {
     "${pair_base}" "${pair_head}"
 }
 
+# @description A head side whose scanned files hold no pin has compared
+# nothing, so it fails like a side with no file.
+# @noargs
+function case_zero_head_pins() {
+  new_pair 'zero-head-pins'
+  write_workflow "${pair_base}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
+  write_workflow_env "${pair_head}" "${PLAIN_ENV_LINE}"
+  assert_case 'head side with files but no pin exits 2' "${EXIT_CANNOT_RUN}" "${NO_HEAD_PINS_MSG}" \
+    "${pair_base}" "${pair_head}"
+}
+
 # @description The checker finds the repo from its own path, so running it
 # from a subdirectory still scans the whole repo, on both sides.
 # @noargs
@@ -1024,6 +1036,7 @@ function main() {
   case_unreadable_head_file
   case_zero_head_files
   case_zero_base_files
+  case_zero_head_pins
   case_git_ref_other_directory
   case_last_line_rev_repoint
   case_git_ref_last_line_rev_repoint
