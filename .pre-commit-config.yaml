@@ -205,6 +205,12 @@ repos:
         language: system
         files: ^\.chezmoiscripts/run_after_70-apply-claude-config\.sh\.tmpl$
         pass_filenames: false
+      - id: atuin-import-self-test
+        name: atuin history import self-test
+        entry: bash .chezmoiscripts/run_after_80-import-atuin-history.sh --self-test
+        language: system
+        files: ^(\.chezmoiscripts/run_after_80-import-atuin-history\.sh|dot_config/exact_bash/interactive\.bash)$
+        pass_filenames: false
       - id: encrypted-templates-env-test
         name: self-test the encrypted-template env check
         entry: .dev/check-encrypted-templates-env.test.sh
