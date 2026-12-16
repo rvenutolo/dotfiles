@@ -235,6 +235,20 @@ function self_test() {
   fi
   check 'unknown argument exits 2' "${ok}"
 
+  # GIT_DIR names another repo, as when an apply runs under that repo's hook.
+  make_fixture_repo "${e2e}/git-dir/source"
+  make_fixture_repo "${e2e}/git-dir/other"
+  cp -- "${e2e}/git-dir/other/.git/hooks/pre-commit" "${bak}/git-dir-other-pre-commit"
+  rc=0
+  GIT_DIR="${e2e}/git-dir/other/.git" run_script "${e2e}/git-dir/source" "${script}" > /dev/null 2>&1 || rc=$?
+  ok='false'
+  if ((rc == 0)) \
+    && [[ "$(head --lines=1 "${e2e}/git-dir/source/.git/hooks/pre-commit")" == '#!/usr/bin/env bash' ]] \
+    && cmp --quiet -- "${bak}/git-dir-other-pre-commit" "${e2e}/git-dir/other/.git/hooks/pre-commit"; then
+    ok='true'
+  fi
+  check 'GIT_DIR in the environment is ignored' "${ok}"
+
   rm --recursive --force -- "${root:?}"
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
