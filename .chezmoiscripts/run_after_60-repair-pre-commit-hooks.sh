@@ -26,15 +26,17 @@ readonly EXEC_REGEX='^exec /nix/store/[^/]+/bin/pre-commit( .*)$'
 # The Nix hook template execs pre-commit directly and never reads this
 # assignment, so a store path in it is inert.
 readonly INERT_PREFIX='INSTALL_PYTHON='
+readonly EXIT_USAGE=2
 
 # @description Log a timestamped message to stderr.
-# @arg $1 level Severity label (INFO, WARN).
+# @arg $1 level Severity label (INFO, WARN, ERROR).
 # @arg $2 message Text to log.
 function log() {
   printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
 }
 function log::info() { log 'INFO' "$*"; }
 function log::warn() { log 'WARN' "$*"; }
+function log::err() { log 'ERROR' "$*"; }
 
 # @description Rewrite one hook in place, keeping its mode. Leaves a file
 # pre-commit did not generate (no marker on line 2), and a hook already free of
@@ -187,6 +189,22 @@ function self_test() {
   printf '\nall cases passed\n'
 }
 
+# @description Exit with a usage line unless the arguments are none or exactly
+# --self-test, so a mistyped flag cannot fall through to the live repair.
+# @arg $@ args Command-line arguments of the script.
+# @stderr One usage line when an argument is not accepted.
+# @exitcode 0 for no arguments or exactly --self-test, exits 2 otherwise.
+function validate_args() {
+  if (($# == 0)); then
+    return 0
+  fi
+  if (($# == 1)) && [[ "$1" == '--self-test' ]]; then
+    return 0
+  fi
+  log::err 'usage: run_after_60-repair-pre-commit-hooks.sh [--self-test]'
+  exit "${EXIT_USAGE}"
+}
+
 function main() {
   if [[ "${1:-}" == '--self-test' ]]; then
     self_test
@@ -205,4 +223,5 @@ function main() {
   repair_hooks_dir "${hooks_dir}"
 }
 
+validate_args "$@"
 main "$@"
