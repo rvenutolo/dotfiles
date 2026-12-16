@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 1
+fi
+
 set -Eeuo pipefail
 shopt -s inherit_errexit
 IFS=$'\n\t'
@@ -14,14 +19,17 @@ trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}"
 # and retried on the next apply. A failed import fails the apply and writes no
 # marker, so it is retried too.
 
+# Self-test scratch directory, removed by the EXIT trap self_test arms.
+tmp_root=''
+
 # @description Log a timestamped message to stderr.
 # @arg $1 level Severity label (INFO, WARN).
 # @arg $2 message Text to log.
 function log() {
   printf '[%s] %-5s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" "$2" >&2
 }
-function log::info() { log 'INFO' "$*"; }
-function log::warn() { log 'WARN' "$*"; }
+function log_info() { log 'INFO' "$*"; }
+function log_warn() { log 'WARN' "$*"; }
 
 # @description Import a bash history file into atuin unless already done.
 # @arg $1 histfile Bash history file to import.
@@ -31,28 +39,29 @@ function import_history() {
   local -r histfile="$1"
   local -r marker="$2"
   if ! command -v 'atuin' > /dev/null 2>&1; then
-    log::info 'atuin history import: atuin not installed; skipping'
+    log_info 'atuin history import: atuin not installed; skipping'
     return 0
   fi
   if [[ -e "${marker}" ]]; then
     return 0
   fi
   if [[ ! -e "${histfile}" ]]; then
-    log::info "atuin history import: ${histfile} does not exist; skipping"
+    log_info "atuin history import: ${histfile} does not exist; skipping"
     return 0
   fi
   if ! HISTFILE="${histfile}" atuin import bash; then
-    log::warn "atuin history import: importing ${histfile} failed"
+    log_warn "atuin history import: importing ${histfile} failed"
     return 1
   fi
   mkdir --parents -- "${marker%/*}"
   touch -- "${marker}"
-  log::info "atuin history import: imported ${histfile}"
+  log_info "atuin history import: imported ${histfile}"
 }
 
 # @description Record one self-test result.
 # @arg $1 desc Case description.
 # @arg $2 ok "true" if the case passed.
+# @set failures Incremented when the case failed.
 function check() {
   if [[ "$2" == 'true' ]]; then
     printf 'ok   %s\n' "$1"
@@ -65,12 +74,14 @@ function check() {
 # @description Run the built-in test suite in a temp dir against a stub atuin.
 # The real atuin is never run: PATH holds only the stub and the tools
 # import_history needs.
+# @set failures Count of failed cases.
+# @set tmp_root Scratch directory, removed on exit.
 # @exitcode 0 if every case passes, 1 otherwise.
 function self_test() {
   failures=0
-  local root
-  root="$(mktemp --directory)"
-  readonly root
+  trap '[[ -z "${tmp_root}" ]] || rm --recursive --force -- "${tmp_root}"' EXIT
+  tmp_root="$(mktemp --directory)"
+  local -r root="${tmp_root}"
   local -r tools="${root}/bin-tools"
   local -r stub="${root}/bin-atuin"
   local -r calls="${root}/calls"
@@ -140,7 +151,6 @@ STUB
     "$([[ -r "${interactive}" ]] && grep --quiet --line-regexp --fixed-strings -- "${histfile_line}" "${interactive}" \
       && printf 'true')"
 
-  rm --recursive --force -- "${root:?}"
   if ((failures > 0)); then
     printf '\n%d case(s) failed\n' "${failures}"
     return 1
