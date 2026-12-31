@@ -18,7 +18,9 @@ export XDG_CACHE_HOME="${HOME}/{{ .paths.xdg_cache_home }}"
 export XDG_CONFIG_HOME="${HOME}/{{ .paths.xdg_config_home }}"
 export XDG_DATA_HOME="${HOME}/{{ .paths.xdg_data_home }}"
 export XDG_STATE_HOME="${HOME}/{{ .paths.xdg_state_home }}"
-export XDG_DATA_DIRS="${XDG_DATA_DIRS:-}"
+# The fallback is the XDG spec's default, which programs apply only while the
+# variable is unset, so prepending to it unset would drop those directories.
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export XDG_DATA_DIRS="/var/lib/flatpak/exports/share:${XDG_DATA_DIRS}"
 export XDG_DATA_DIRS="${XDG_DATA_HOME}/flatpak/exports/share:${XDG_DATA_DIRS}"
 export XDG_DATA_DIRS="${HOME}/.nix-profile/share:${XDG_DATA_DIRS}"
