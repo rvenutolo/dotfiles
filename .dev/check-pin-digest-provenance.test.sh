@@ -86,6 +86,7 @@ readonly -a ORPHAN_SHA_LINES=(
 # Checker messages the cases expect.
 readonly REPOINT_MSG='pin repointed under unchanged version'
 readonly CANNOT_READ_MSG='cannot read'
+readonly SYMLINK_MSG='symlink in a scanned tree'
 readonly NO_FILES_MSG='no scanned files'
 readonly NO_HEAD_PINS_MSG='no pins on the head side'
 readonly TWO_PINS_BANNER='2 pin(s) across 2 file(s)'
@@ -1035,6 +1036,71 @@ function case_unlistable_head_directory() {
   chmod "${READABLE_DIR_MODE}" -- "${directory}"
 }
 
+# @description Repoint a composite action pin on the head side, move one path
+# of the head tree elsewhere, leave a symlink in its place, and assert that the
+# gate exits 2 naming the symlink.
+# @arg $1 case name
+# @arg $2 directory name under tmp_root
+# @arg $3 path to replace with a symlink, relative to the head root
+function assert_head_symlink_dies() {
+  local -r name="$1"
+  local -r pair_name="$2"
+  local -r link="$3"
+  new_pair "${pair_name}"
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  # Keeps a pin on the head side when the whole of .github is a symlink.
+  write_pre_commit "${pair_base}" "https://github.com/x/y|${SHA_C}  # frozen: v1.0.0"
+  write_pre_commit "${pair_head}" "https://github.com/x/y|${SHA_C}  # frozen: v1.0.0"
+  write_composite "${pair_base}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  mv -- "${pair_head}/${link}" "${pair_head}/elsewhere"
+  ln --symbolic --relative -- "${pair_head}/elsewhere" "${pair_head}/${link}"
+  assert_case "${name}" "${EXIT_CANNOT_RUN}" "${SYMLINK_MSG}: ${link}" "${pair_base}" "${pair_head}"
+}
+
+# @description A symlink on the head side of a scanned tree must stop the gate:
+# git does not list what is behind one, and shows a linked file as its link
+# text, so the pins there have nothing to be compared with.
+# @noargs
+function case_head_symlinks_die() {
+  assert_head_symlink_dies 'symlinked .github exits 2' 'symlink-github' '.github'
+  assert_head_symlink_dies 'symlinked workflows directory exits 2' 'symlink-workflows' "${WORKFLOW_DIR}"
+  assert_head_symlink_dies 'symlinked workflow file exits 2' 'symlink-workflow-file' \
+    "${WORKFLOW_DIR}/${ANCHOR_WORKFLOW}"
+  assert_head_symlink_dies 'symlinked actions directory exits 2' 'symlink-actions' "${ACTIONS_DIR}"
+  assert_head_symlink_dies 'symlinked action directory exits 2' 'symlink-action-dir' "${COMPOSITE_PATH%/*}"
+  assert_head_symlink_dies 'symlinked action file exits 2' 'symlink-action-file' "${COMPOSITE_PATH}"
+}
+
+# @description A symlink under .github/ but outside the scanned trees hides no
+# pin and must pass.
+# @noargs
+function case_unscanned_symlink_passes() {
+  new_pair 'symlink-unscanned'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  ln --symbolic -- 'workflows' "${pair_head}/.github/other"
+  assert_case 'symlink outside the scanned trees passes' "${EXIT_OK}" "${ONE_PIN} across 1 file(s)" \
+    "${pair_base}" "${pair_head}"
+}
+
+# @description A symlink on the base side is not an error: the change that
+# replaces one with a real directory must be able to land.
+# @noargs
+function case_git_ref_symlink_removal_passes() {
+  local -r action_dir="${COMPOSITE_PATH%/*}"
+  local repo
+  repo="$(new_git_repo 'git-symlink-removal' "actions/checkout@${SHA_A} # v7.0.1" \
+    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  readonly repo
+  mkdir -- "${repo}/${ACTIONS_DIR}"
+  ln --symbolic -- '../../elsewhere' "${repo}/${action_dir}"
+  commit_all "${repo}" 'symlink'
+  rm -- "${repo}/${action_dir}"
+  write_composite "${repo}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  assert_git_case 'git-ref base: replacing a symlink passes' "${EXIT_OK}" '3 pin(s) across 3 file(s)' \
+    "${repo}" "${HEAD_REF}"
+}
+
 # @description A head side with no scanned file is no input, and a check with
 # no input fails rather than reporting a clean run over nothing.
 # @noargs
@@ -1149,6 +1215,9 @@ function main() {
   case_unreadable_base_file
   case_unreadable_head_file
   case_unlistable_head_directory
+  case_head_symlinks_die
+  case_unscanned_symlink_passes
+  case_git_ref_symlink_removal_passes
   case_zero_head_files
   case_zero_base_files
   case_zero_head_pins

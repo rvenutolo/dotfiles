@@ -716,9 +716,12 @@ Facts worth keeping straight before editing it:
   a repoint. Renovate always writes the dereferenced commit, so only a hand-edit
   can produce it. Loud false positive, not a silent gap.
 - **Exit 2 is not exit 1.** A pin shape it cannot parse, an unresolvable base
-  ref, an unreadable base or head file, a directory it cannot list, a side with
-  no scanned file at all, or a head side with no pin exits 2 (could not run),
-  never 0. A gate that cannot read its input must never report OK.
+  ref, an unreadable base or head file, a directory it cannot list, a symlink on
+  the PR side at or below `.github/workflows` or `.github/actions` (or `.github`
+  itself), a side with no scanned file at all, or a head side with no pin exits
+  2 (could not run), never 0. A gate that cannot read its input must never
+  report OK. The base side may hold a symlink, so a PR that removes one can
+  land.
 - **Both sides list files broadly and `is_scanned_file` alone picks them.** A
   path only one side scans makes its pins one-sided, and a repoint there passes.
   Paths stay NUL-separated throughout: `git ls-tree` without `-z` quotes a

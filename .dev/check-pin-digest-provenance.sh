@@ -47,7 +47,9 @@
 # It checks the repo it lives in, found from its own path, so it runs the same
 # from any working directory. A side with no scanned file at all, or a head
 # side with no pin, exits 2: a check with no input has compared nothing. So
-# does a directory it cannot list.
+# does a directory it cannot list, or a symlink on the head side at or below
+# .github/workflows or .github/actions (or .github itself): git does not list
+# what is behind one, so its pins would have nothing to be compared with.
 #
 # Runs in CI as the `pin-provenance` job, on pull_request events only, and
 # not as a pre-commit hook. The pre-commit hook runs its self-test instead,
@@ -58,7 +60,8 @@
 # @stderr one `FAIL:` line per violation, or an operational error
 # @exitcode 0 no pin moved under an unchanged version label
 # @exitcode 1 one or more pins were repointed
-# @exitcode 2 operational error, or a pin shape outside this gate's coverage
+# @exitcode 2 operational error, a head-side symlink in a scanned tree, or a pin
+# shape outside this gate's coverage
 
 # inherit_errexit needs bash 4.4. Checked before the pragma so an older bash
 # fails with a readable message rather than at the shopt.
@@ -89,6 +92,8 @@ readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-${REPO_ROOT}}"
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
 # Name of the temp file holding every path under a directory root's .github/.
 readonly CANDIDATES_NAME='candidates'
+# Name of the temp file holding every symlink under the head side's .github/.
+readonly SYMLINKS_NAME='symlinks'
 # Names of each side's files in the temp directory: its scanned file list
 # (NUL-separated, since a file name can hold a newline), the content of the file
 # being read, and its pin tuples.
@@ -190,6 +195,37 @@ function scanned_files_under() {
     if is_scanned_file "${candidate}"; then
       printf '%s\0' "${candidate}"
     fi
+  done
+}
+
+# @description Exit 2 when the head side has a symlink at or below a scanned
+# tree. The file system follows a link where git reads only its text, so the two
+# sides would see different content under one path. The base side is not checked,
+# because the change that removes a symlink is compared against a base that
+# still has it.
+# @noargs
+# @stderr the first symlink found
+# @exitcode 2 a symlink was found, or .github could not be listed
+function reject_head_symlinks() {
+  local -r github_dir="${HEAD_DIR}/.github"
+  local -r symlinks_file="${tmp_dir}/${SYMLINKS_NAME}"
+  local -r message='symlink in a scanned tree'
+  local -a symlinks=()
+  local symlink
+  if [[ -L "${github_dir}" ]]; then
+    die_op "${message}: .github"
+  fi
+  [[ -d "${github_dir}" ]] || return 0
+  find "${github_dir}" -type l -printf '.github/%P\0' > "${symlinks_file}" \
+    || die_op "cannot list ${github_dir}"
+  mapfile -d '' -t symlinks < "${symlinks_file}"
+  for symlink in "${symlinks[@]}"; do
+    case "${symlink}" in
+      .github/workflows | .github/workflows/* | .github/actions | .github/actions/*)
+        die_op "${message}: ${symlink}"
+        ;;
+      *) ;;
+    esac
   done
 }
 
@@ -456,6 +492,7 @@ function collect_tuples() {
   local file
   case "${side}" in
     head)
+      reject_head_symlinks
       scanned_files_under "${HEAD_DIR}" > "${file_list}"
       ;;
     base)
@@ -530,7 +567,8 @@ function join_shas() {
 # @stderr one `FAIL:` line per violation, or an operational error
 # @exitcode 0 no pin moved under an unchanged version label
 # @exitcode 1 one or more pins were repointed
-# @exitcode 2 operational error, or a pin shape outside this gate's coverage
+# @exitcode 2 operational error, a head-side symlink in a scanned tree, or a pin
+# shape outside this gate's coverage
 function main() {
   trap remove_tmp_dir EXIT
   tmp_dir="$(mktemp --directory)"
