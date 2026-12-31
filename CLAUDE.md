@@ -609,6 +609,9 @@ than by the repo they come from:
   `.chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl` (rendered through
   `chezmoi execute-template` first, because it is a template), and
   `.chezmoiscripts/run_after_80-import-atuin-history.sh`.
+  `claude-config-apply-test` runs `.dev/claude-config-apply.test.sh`, which
+  renders the Claude config script with a scratch `HOME` and runs it end to end
+  with a stub `chezmoi`.
   `chezmoi-claude-test` runs `.dev/chezmoi-claude.test.sh`, the suite for the
   `chezmoi-claude` wrapper, `encrypted-templates-env-test` runs
   `.dev/check-encrypted-templates-env.test.sh`, and `get-keys-test` runs
