@@ -237,12 +237,12 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   manager reads that comment to propose SHA bumps; the `no-unpinned-actions`
   pre-commit hook stops a floating tag from creeping back.
 
-  **Renovate policy comes from the shared preset.** `renovate.json5` extends
-  `github>rvenutolo/renovate-config` at a release tag; what that does (weekend
-  window, one weekly batch for non-major updates, 7-day release age, automerge
-  of everything once CI is green, immediate security fixes) is documented in
-  that repo's `docs/preset.md`, and is not restated here. This repo adds only
-  what it needs:
+  **Renovate policy comes from the shared preset.** `.github/renovate.json5`
+  extends `github>rvenutolo/renovate-config` at a release tag; what that does
+  (weekend window, one weekly batch for non-major updates, 7-day release age,
+  automerge of everything once CI is green, immediate security fixes) is
+  documented in that repo's `docs/preset.md`, and is not restated here.
+  This repo adds only what it needs:
 
   - `enabledManagers`: `github-actions`, `pre-commit` and `custom.regex`.
     Everything else in the tree is chezmoi source state, not a manifest.
@@ -736,7 +736,7 @@ Two hooks lint the CI plumbing itself:
   The embedded-script pass runs **only when `shellcheck` is on `PATH`** —
   actionlint skips it silently and still exits 0 otherwise, so the CI lint job
   asserts `shellcheck --version` before running pre-commit. Keep that step.
-- **renovate-config-validator** — validates `renovate.json5`. Nothing
+- **renovate-config-validator** — validates `.github/renovate.json5`. Nothing
   else does: a typo in a manager name or a broken `matchStrings` regex fails
   no build, it just makes Renovate stop proposing those updates while the
   pinned externals quietly go stale.
