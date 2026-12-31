@@ -526,8 +526,8 @@ excepted (`just fmt` is the shortcut).
   command's status, or 2 when no command is given or `nix` is missing.
 - `.dev/check-devshell.sh`, run through that wrapper, fails unless the packages
   in `flake.nix` and the tools in `.dev/required-tools` account for each other,
-  `PATH` holds only Nix store directories, and no program a template looks up
-  with `lookPath` is in the shell. It exits 1 on a violation and 2 when it cannot
+  `PATH` holds only Nix store directories, `PYTHONPATH` is unset, and no program
+  a template looks up with `lookPath` is in the shell. It exits 1 on a violation and 2 when it cannot
   run.
 - To give a hook or script a new tool, add its package to `flake.nix` and the
   tool to `.dev/required-tools`. Never add a program that a template looks up

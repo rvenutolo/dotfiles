@@ -6,6 +6,8 @@
 #     declares, not from elsewhere on PATH;
 #   - every declared package provides at least one listed tool;
 #   - PATH holds only Nix store directories, so no tool can come from the host;
+#   - PYTHONPATH is not set, because a host python started from the shell would
+#     import the Nix python's modules, which it cannot load;
 #   - no program a template looks up with `lookPath` is in the shell, because
 #     the template would then render differently inside it. Encrypted templates
 #     are read as ciphertext, so a call inside one is not seen.
@@ -178,6 +180,15 @@ function check_path() {
   done
 }
 
+# @description Check that the shell exports no PYTHONPATH.
+# @noargs
+# @set violations incremented when it does
+function check_python_path() {
+  if [[ -v PYTHONPATH ]]; then
+    violation "PYTHONPATH is set: ${PYTHONPATH}"
+  fi
+}
+
 # @description Check that no program a template looks up is in the shell.
 # @arg $1 calls file written by find_look_paths
 # @set violations incremented per call that finds its program
@@ -213,6 +224,7 @@ function main() {
 
   check_packages
   check_path
+  check_python_path
   check_look_paths "${look_paths}"
 
   if ((violations != 0)); then

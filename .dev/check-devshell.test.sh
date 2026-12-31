@@ -192,6 +192,10 @@ function shell_cases() {
   expect_violations 'an empty PATH entry, which means the working directory, fails' \
     'not a Nix store directory on PATH: (empty)'
 
+  new_case 'python-path'
+  PYTHONPATH="${tmp_root}/site-packages" run_checker ''
+  expect_violations 'a set PYTHONPATH fails' "PYTHONPATH is set: ${tmp_root}/site-packages"
+
   new_case 'several'
   write_tools "${TOOL_LINES[@]}" '# .dev/c.sh.' 'gamma'
   write_executable "${repo}/pkg-c/bin/delta"
@@ -286,6 +290,8 @@ function main() {
   for git_env_var in "${git_env_vars[@]}"; do
     unset "${git_env_var}"
   done
+  # The caller's own value would fail every case.
+  unset PYTHONPATH
   mkdir -- "${tmp_root}/tools"
   for tool in "${REAL_TOOLS[@]}"; do
     if ! tool_path="$(command -v "${tool}")"; then
