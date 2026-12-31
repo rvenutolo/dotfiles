@@ -25,6 +25,15 @@
       matchFileNames: ['.chezmoiexternal.toml.tmpl'],
       minimumReleaseAge: null,
     },
+    {
+      // TODO: remove once a cache-nix-action release restores caches with Nix
+      // 3.25. Upstream cache-nix-action bug:
+      // https://github.com/nix-community/cache-nix-action/issues/372
+      description: 'Hold the Nix installer on 3.24.x: cache-nix-action cannot restore a store cache with Nix 3.25',
+      matchManagers: ['github-actions'],
+      matchPackageNames: ['DeterminateSystems/determinate-nix-action'],
+      allowedVersions: '/^v?3\\.24\\./',
+    },
   ],
   customManagers: [
     {

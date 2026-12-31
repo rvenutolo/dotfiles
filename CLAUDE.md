@@ -250,6 +250,8 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
     `flake.lock` refresh automerges on green CI without the 7-day wait.
   - The regex manager for the externals' `# renovate:` comments.
   - A 0-day release age for the externals only (below).
+  - A hold of `determinate-nix-action` on 3.24.x (see
+    `.github/actions/setup/action.yml` below).
 
   The preset also updates any annotated tool pin a workflow carries: a
   `# renovate:` comment directly above a `<NAME>_VERSION:` line, with an
@@ -305,6 +307,11 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   Everything not rooted is garbage-collected before the save, so the cache does
   not grow with each `flake.lock` bump. Keep the `nix develop --profile` step:
   it roots the dev shell, and without it the collection would empty the cache.
+
+  `determinate-nix-action` is held on 3.24.x, because `cache-nix-action` cannot
+  restore a cache with Nix 3.25. The `TODO:` comments on the pin and on
+  the matching rule in `.github/renovate.json5` say when to lift the hold; lift
+  both together.
 - `.chezmoiignore` — paths in source state that should NOT be applied (`README.md`, `TODO`, `age.key.ENCRYPTED`), and `.config/claude`, which a second chezmoi instance owns (see "Claude Config")
 - `.chezmoiremove` — a templated list of target paths chezmoi deletes on apply, without a prompt. It must never list anything under `.config/claude` (see "Claude Config")
 - `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt-get` / `dnf` / `pacman`, upgrading the system unattended first
