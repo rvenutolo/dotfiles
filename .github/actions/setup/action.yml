@@ -9,7 +9,12 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
+    # TODO: lift the 3.24.x hold, here and in .github/renovate.json5, once a
+    # cache-nix-action release restores caches with Nix 3.25. The store database
+    # of 3.25.0 has a column that cache-nix-action cannot merge, so every cache
+    # hit fails. Upstream cache-nix-action bug:
+    # https://github.com/nix-community/cache-nix-action/issues/372
+    - uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
       with:
         # Turns off the installer's diagnostics.
         diagnostic-endpoint: ''
@@ -26,8 +31,12 @@ runs:
         save: ${{ github.ref == 'refs/heads/main' }}
         # An exact hit skips the save. Hashing this file too gives a change to
         # how the cache is built a key of its own.
-        primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', '.github/actions/setup/action.yml') }}
-        restore-prefixes-first-match: nix-${{ runner.os }}-
+        #
+        # `v2` is the cache generation, the same in both keys. Bump it in both
+        # when the saved caches must not be restored, such as when they hold a
+        # store database that the installed Nix or this action cannot read.
+        primary-key: nix-v2-${{ runner.os }}-${{ hashFiles('flake.lock', '.github/actions/setup/action.yml') }}
+        restore-prefixes-first-match: nix-v2-${{ runner.os }}-
         # Collects every path that is not rooted before saving. Otherwise each
         # flake.lock bump would save the old shell, restored through the prefix
         # match, beside the new one.
