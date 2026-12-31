@@ -76,6 +76,8 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 # Test-only: read the base/head side from a directory instead of a git ref.
@@ -104,43 +106,6 @@ declare -i base_file_set_loaded=0
 # Temp directory for command output the gate iterates; removed on exit.
 tmp_dir=''
 
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
 # @description Log an operational error and exit 2. Deliberately distinct
 # from a violation (exit 1): "this gate could not run" and "this gate found a
 # repoint" are different facts and must never collapse to one exit code.
@@ -149,7 +114,7 @@ function log_err() {
 # @exitcode 2 always
 function die_op() {
   local -r message="$1"
-  log_err "${message}"
+  log::err "${message}"
   exit 2
 }
 

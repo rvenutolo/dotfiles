@@ -33,6 +33,12 @@ shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
 readonly MAX_LINES=200
 readonly EXIT_VIOLATIONS=1
 readonly EXIT_CANNOT_RUN=2
@@ -41,50 +47,13 @@ readonly USAGE='usage: check-commit-message-length.sh --file <path> | --range <b
 # after the comment prefix.
 readonly SCISSORS='------------------------ >8 ------------------------'
 
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
 # @description Log an error and exit with EXIT_CANNOT_RUN.
 # @arg $1 message
 # @stderr one error line
 # @exitcode 2 always
 function die() {
   local -r message="$1"
-  log_err "${message}"
+  log::err "${message}"
   exit "${EXIT_CANNOT_RUN}"
 }
 
@@ -161,7 +130,7 @@ function check_range() {
     fi
   done <<< "${commits}"
   if ((failures != 0)); then
-    log_err "${failures} of ${checked} commit messages are too long"
+    log::err "${failures} of ${checked} commit messages are too long"
     exit "${EXIT_VIOLATIONS}"
   fi
   printf 'commit-message-length: %s commit(s) checked\n' "${checked}"

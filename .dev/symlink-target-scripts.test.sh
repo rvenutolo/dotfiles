@@ -27,6 +27,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly MICRO_TEMPLATE="${REPO_ROOT}/dot_config/exact_micro/run_onchange_create-buffer-symlink-target.tmpl"
@@ -42,76 +46,10 @@ readonly AWS_DIR_MODE='700'
 readonly LOOSE_MODE='755'
 readonly STUB_MODE='755'
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 declare -i case_count=0
 status=0
 err=''
 case_home=''
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Make a fresh scratch HOME for a case.
 # @noargs
@@ -134,7 +72,7 @@ function render() {
   readonly template_text
   printf '%s\n' "${template_text//"${HOME_DIR_REF}"/"${case_home}"}" > "${out}.tmpl"
   if ! chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"; then
-    log_err "cannot render ${template}"
+    log::err "cannot render ${template}"
     exit "${EXIT_CANNOT_RUN}"
   fi
 }
@@ -177,19 +115,19 @@ function dir_mode() {
 # @noargs
 function main() {
   if ! command -v 'chezmoi' > /dev/null 2>&1; then
-    log_err 'chezmoi not found'
+    log::err 'chezmoi not found'
     exit "${EXIT_CANNOT_RUN}"
   fi
   local template
   for template in "${TEMPLATES[@]}"; do
     if ! grep --quiet --fixed-strings -- "${HOME_DIR_REF}" "${template}"; then
-      log_err "home directory reference not found in ${template}: ${HOME_DIR_REF}"
+      log::err "home directory reference not found in ${template}: ${HOME_DIR_REF}"
       exit "${EXIT_CANNOT_RUN}"
     fi
   done
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
-    log_err 'cannot create a temp directory'
+    log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
   # A umask that leaves new directories group- and world-readable, so the
@@ -204,18 +142,18 @@ function main() {
   target="$(link_target "${MICRO_LINK}")"
   render "${MICRO_TEMPLATE}" "${case_home}/micro.sh"
   run_script "${case_home}/micro.sh"
-  report 'micro: creates the directory the buffers link points at' \
+  suite::report 'micro: creates the directory the buffers link points at' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && -d "${target}" ]] && printf '%s' 'true')" \
     "status=${status} target=${target} err=${err}"
   run_script "${case_home}/micro.sh"
-  report 'micro: a second run succeeds' "$([[ "${status}" -eq "${EXIT_OK}" ]] && printf '%s' 'true')" \
+  suite::report 'micro: a second run succeeds' "$([[ "${status}" -eq "${EXIT_OK}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err}"
 
   new_home
   target="$(link_target "${MICRO_LINK}")"
   render "${MICRO_TEMPLATE}" "${case_home}/micro.sh"
   run_script "${case_home}/micro.sh" "XDG_STATE_HOME=${case_home}/elsewhere"
-  report 'micro: creates the directory the link points at, whatever XDG_STATE_HOME says' \
+  suite::report 'micro: creates the directory the link points at, whatever XDG_STATE_HOME says' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -d "${target}" && ! -e "${case_home}/elsewhere" ]] && printf '%s' 'true')" \
     "status=${status} target=${target} err=${err}"
 
@@ -223,7 +161,7 @@ function main() {
   target="$(link_target "${AWS_LINK}")"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh"
-  report "aws: creates the directory the link points at with mode ${AWS_DIR_MODE}" \
+  suite::report "aws: creates the directory the link points at with mode ${AWS_DIR_MODE}" \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] \
       && printf '%s' 'true')" "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
@@ -231,7 +169,7 @@ function main() {
   target="$(link_target "${AWS_LINK}")"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh" "PATH=${tmp_root}/no-chmod:${PATH}"
-  report "aws: a new directory is mode ${AWS_DIR_MODE} from creation, without chmod" \
+  suite::report "aws: a new directory is mode ${AWS_DIR_MODE} from creation, without chmod" \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] && printf '%s' 'true')" \
     "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
@@ -241,7 +179,7 @@ function main() {
   mkdir --mode="${LOOSE_MODE}" -- "${target}"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh"
-  report "aws: tightens an existing directory to mode ${AWS_DIR_MODE}" \
+  suite::report "aws: tightens an existing directory to mode ${AWS_DIR_MODE}" \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(dir_mode "${target}")" == "${AWS_DIR_MODE}" ]] && printf '%s' 'true')" \
     "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 

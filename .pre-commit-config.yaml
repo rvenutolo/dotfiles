@@ -18,7 +18,7 @@ repos:
       - id: check-shebang-scripts-are-executable
         # Sourced files keep their shebang only as an editor hint, and
         # templates are rendered by chezmoi rather than run from the source.
-        exclude: '^dot_config/exact_bash/|^dot_config/[^/]*\.sh$|\.tmpl$'
+        exclude: '^dot_config/exact_bash/|^dot_config/[^/]*\.sh$|^\.dev/[^/]*\.bash$|\.tmpl$'
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
@@ -109,25 +109,31 @@ repos:
         name: commit message length test suite
         entry: .dev/check-commit-message-length.test.sh
         language: system
-        files: ^(\.dev/check-commit-message-length(\.test)?\.sh|\.pre-commit-config\.yaml)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/check-commit-message-length(\.test)?\.sh|\.pre-commit-config\.yaml)$
+        pass_filenames: false
+      - id: shared-libraries-test
+        name: shared .dev libraries test suite
+        entry: .dev/shared-libraries.test.sh
+        language: system
+        files: ^\.dev/[^/]*\.(bash|sh)$
         pass_filenames: false
       - id: check-paths-test
         name: check-paths test suite
         entry: .dev/check-paths.test.sh
         language: system
-        files: ^\.dev/check-paths(\.test)?\.sh$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/check-paths(\.test)?\.sh)$
         pass_filenames: false
       - id: lint-bash-test
         name: lint-bash test suite
         entry: .dev/lint-bash.test.sh
         language: system
-        files: ^\.dev/lint-bash(\.test)?\.sh$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/lint-bash(\.test)?\.sh)$
         pass_filenames: false
       - id: check-renovate-digests-test
         name: check-renovate-digests test suite
         entry: .dev/check-renovate-digests.test.sh
         language: system
-        files: ^\.dev/check-renovate-digests(\.test)?\.sh$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/check-renovate-digests(\.test)?\.sh)$
         pass_filenames: false
       - id: check-renovate-digests
         name: enforce digest presence for renovate-tagged externals
@@ -218,7 +224,7 @@ repos:
         # suite must find the checker from its own resolved path rather than a
         # directory prefix in its name.
         entry: bash -c 'cd -- .dev && exec bash check-pin-digest-provenance.test.sh'
-        files: '^\.dev/check-pin-digest-provenance(\.test)?\.sh$'
+        files: '^(\.dev/(log|suite)\.bash|\.dev/check-pin-digest-provenance(\.test)?\.sh)$'
         pass_filenames: false
         # Only the SUITE runs here. The gate itself is a diff against the PR's
         # base ref, which is meaningless on a local commit — on main the base
@@ -262,53 +268,53 @@ repos:
         name: self-test the encrypted-template env check
         entry: .dev/check-encrypted-templates-env.test.sh
         language: system
-        files: ^\.dev/check-encrypted-templates-env(\.test)?\.sh$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/check-encrypted-templates-env(\.test)?\.sh)$
         pass_filenames: false
       - id: chezmoi-claude-test
         name: chezmoi-claude wrapper test
         entry: .dev/chezmoi-claude.test.sh
         language: system
-        files: ^(\.dev/chezmoi-claude\.test\.sh|dot_local/bin/executable_chezmoi-claude)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/chezmoi-claude\.test\.sh|dot_local/bin/executable_chezmoi-claude)$
         pass_filenames: false
       - id: find-etc-symlinks-test
         name: find-etc-symlinks test suite
         entry: .dev/find-etc-symlinks.test.sh
         language: system
-        files: ^(\.dev/find-etc-symlinks\.test\.sh|exact_dot_etc/executable_find-etc-symlinks)$
+        files: ^(\.dev/suite\.bash|\.dev/find-etc-symlinks\.test\.sh|exact_dot_etc/executable_find-etc-symlinks)$
         pass_filenames: false
       - id: get-keys-test
         name: get-keys test suite
         entry: .dev/get-keys.test.sh
         language: system
-        files: ^(\.dev/get-keys\.test\.sh|\.chezmoiscripts/run_once_before_01-get-keys\.sh\.tmpl|\.chezmoidata\.yaml)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/get-keys\.test\.sh|\.chezmoiscripts/run_once_before_01-get-keys\.sh\.tmpl|\.chezmoidata\.yaml)$
         pass_filenames: false
       - id: install-packages-test
         name: install-packages test suite
         entry: .dev/install-packages.test.sh
         language: system
-        files: ^(\.dev/install-packages\.test\.sh|\.chezmoiscripts/run_onchange_before_00-install-packages\.sh\.tmpl)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/install-packages\.test\.sh|\.chezmoiscripts/run_onchange_before_00-install-packages\.sh\.tmpl)$
         pass_filenames: false
       - id: ssh-add-unlock-test
         name: ssh-add-unlock test suite
         entry: .dev/ssh-add-unlock.test.sh
         language: system
-        files: ^(\.dev/ssh-add-unlock\.test\.sh|dot_local/bin/executable_ssh-add-unlock)$
+        files: ^(\.dev/suite\.bash|\.dev/ssh-add-unlock\.test\.sh|dot_local/bin/executable_ssh-add-unlock)$
         pass_filenames: false
       - id: vpn-dns-fix-test
         name: VPN DNS fix test suite
         entry: .dev/network-manager-vpn-dns-fix.test.sh
         language: system
-        files: ^(\.dev/network-manager-vpn-dns-fix\.test\.sh|exact_dot_etc/executable_network-manager-aws-vpn-dns-fix\.tmpl)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/network-manager-vpn-dns-fix\.test\.sh|exact_dot_etc/executable_network-manager-aws-vpn-dns-fix\.tmpl)$
         pass_filenames: false
       - id: symlink-target-scripts-test
         name: symlink target scripts test suite
         entry: .dev/symlink-target-scripts.test.sh
         language: system
-        files: ^(\.dev/symlink-target-scripts\.test\.sh|dot_config/exact_micro/run_onchange_create-buffer-symlink-target\.tmpl|dot_config/exact_micro/symlink_buffers\.tmpl|symlink_dot_aws\.tmpl|run_onchange_create-aws-symlink-target\.tmpl)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/symlink-target-scripts\.test\.sh|dot_config/exact_micro/run_onchange_create-buffer-symlink-target\.tmpl|dot_config/exact_micro/symlink_buffers\.tmpl|symlink_dot_aws\.tmpl|run_onchange_create-aws-symlink-target\.tmpl)$
         pass_filenames: false
       - id: validate-env-test
         name: validate-env test suite
         entry: .dev/validate-env.test.sh
         language: system
-        files: ^(\.dev/validate-env\.test\.sh|\.chezmoiscripts/run_before_02-validate-env\.sh\.tmpl)$
+        files: ^(\.dev/(log|suite)\.bash|\.dev/validate-env\.test\.sh|\.chezmoiscripts/run_before_02-validate-env\.sh\.tmpl)$
         pass_filenames: false

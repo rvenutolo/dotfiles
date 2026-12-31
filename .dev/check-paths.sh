@@ -35,6 +35,8 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly DATA_FILE="${REPO_ROOT}/.chezmoidata.yaml"
@@ -45,43 +47,6 @@ readonly EXIT_CANNOT_RUN=2
 tmp_dir=''
 # Missing paths and unmatched git_repos entries found so far.
 declare -i violations=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
 
 # @description Remove the temp directory, if one was made.
 # @noargs
@@ -100,11 +65,11 @@ function query_data() {
   local -r name="$1"
   shift
   yq "$@" "${DATA_FILE}" > "${tmp_dir}/${name}" || {
-    log_err "cannot query ${DATA_FILE}"
+    log::err "cannot query ${DATA_FILE}"
     exit "${EXIT_CANNOT_RUN}"
   }
   if [[ ! -s "${tmp_dir}/${name}" ]]; then
-    log_err "no entries to check in ${DATA_FILE}"
+    log::err "no entries to check in ${DATA_FILE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
 }
@@ -161,7 +126,7 @@ function check_git_repos_have_paths() {
 # @stderr the usage line
 # @exitcode 2 always
 function usage() {
-  log_err "usage: ${0##*/} [--git-repos-only]"
+  log::err "usage: ${0##*/} [--git-repos-only]"
   exit "${EXIT_CANNOT_RUN}"
 }
 

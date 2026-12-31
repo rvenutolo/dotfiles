@@ -34,6 +34,8 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly EXTERNALS_FILE="${REPO_ROOT}/.chezmoiexternal.toml.tmpl"
@@ -44,43 +46,6 @@ readonly EXIT_CANNOT_RUN=2
 readonly DIGITS='0123456789'
 readonly HEX="${DIGITS}abcdef"
 readonly DIGEST_PATTERN="[${HEX}]{40}"
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
 
 # @description Check every renovate-tagged entry for a pinned digest and exit
 # with the outcome.
@@ -98,7 +63,7 @@ function main() {
   local block_url_seen='false'
   local line
   if [[ ! -f "${EXTERNALS_FILE}" || ! -r "${EXTERNALS_FILE}" ]]; then
-    log_err "cannot read ${EXTERNALS_FILE}"
+    log::err "cannot read ${EXTERNALS_FILE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
   # The `|| [[ -n ... ]]` keeps a last line that has no trailing newline.
@@ -123,7 +88,7 @@ function main() {
   done < "${EXTERNALS_FILE}"
   # A file with no tagged entry has nothing to check, so the gate cannot pass.
   if [[ -z "${block_comment}" ]]; then
-    log_err "no renovate-tagged entry in ${EXTERNALS_FILE}"
+    log::err "no renovate-tagged entry in ${EXTERNALS_FILE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
   if [[ "${block_has_digest}" == 'false' ]]; then
@@ -131,7 +96,7 @@ function main() {
     failures+=1
   fi
   if ((failures != 0)); then
-    log_err "${failures} renovate-tagged entries lack a pinned digest"
+    log::err "${failures} renovate-tagged entries lack a pinned digest"
     exit "${EXIT_VIOLATIONS}"
   fi
 }

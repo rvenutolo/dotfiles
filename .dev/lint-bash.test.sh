@@ -23,7 +23,13 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 1
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 1
 readonly LINTER="${SCRIPT_DIR}/lint-bash.sh"
+# The library the linter sources from beside itself.
+readonly LOG_LIB="${SCRIPT_DIR}/log.bash"
 readonly EXIT_OK=0
 readonly EXIT_LINT_FAILED=1
 readonly EXIT_CANNOT_RUN=2
@@ -53,76 +59,10 @@ readonly SETUP_LINTED=$'shellcheck setup rendered\nshfmt setup rendered'
 readonly NOTES_PATH='notes.txt'
 readonly BROKEN_TEMPLATE='run_once_x.tmpl'
 
-tmp_root=''
 repo=''
-declare -i passed=0
-declare -i failed=0
 linted=''
 err=''
 status=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 verdict 0 for pass, anything else for fail
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r verdict="$2"
-  local -r detail="$3"
-  if [[ "${verdict}" == '0' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Install the stub tools in tmp_root/bin. Each stub linter reads
 # the file named by its last argument, or stdin when that is not a file, and
@@ -186,6 +126,7 @@ function new_repo() {
   repo="${tmp_root}/${name}"
   mkdir --parents -- "${repo}/.dev"
   cp -- "${LINTER}" "${repo}/.dev/lint-bash.sh"
+  cp -- "${LOG_LIB}" "${repo}/.dev/"
   if [[ "${git_mode}" == "${GIT_INIT}" ]]; then
     git init --quiet -- "${repo}"
   fi
@@ -255,24 +196,24 @@ function expect() {
   local -r want_status="$2"
   local -r want="$3"
   local -r unwanted="$4"
-  local verdict=0
+  local ok='true'
   local -a wanted=()
   local line
   if ((status != want_status)); then
-    verdict=1
+    ok='false'
   fi
   if [[ -n "${want}" ]]; then
     mapfile -t wanted <<< "${want}"
   fi
   for line in "${wanted[@]}"; do
     if [[ $'\n'"${linted}"$'\n' != *$'\n'"${line}"$'\n'* ]]; then
-      verdict=1
+      ok='false'
     fi
   done
   if [[ -n "${unwanted}" && "${linted}" == *"${unwanted}"* ]]; then
-    verdict=1
+    ok='false'
   fi
-  report "${name}" "${verdict}" "status=${status} want=${want_status} linted=[${linted//$'\n'/; }] err=${err}"
+  suite::report "${name}" "${ok}" "status=${status} want=${want_status} linted=[${linted//$'\n'/; }] err=${err}"
 }
 
 # @description Run every case, print a summary, and exit non-zero on any failure.
@@ -284,7 +225,7 @@ function main() {
   # scratch repository act on the real one instead. Unset all of them first.
   local -a git_env_vars
   local git_env_var
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   tmp_root="$(mktemp --directory)"
   git rev-parse --local-env-vars > "${tmp_root}/git-env-vars"
   mapfile -t git_env_vars < "${tmp_root}/git-env-vars"
@@ -306,9 +247,9 @@ function main() {
   run_lint "${CI_UNSET}"
   expect 'tmpl without .sh is rendered and linted' "${EXIT_OK}" "${SETUP_LINTED}" ''
   if [[ "${err}" != *"${RENDER_NOISE}"* ]]; then
-    report 'stderr of a successful render is not shown' 0 ''
+    suite::report 'stderr of a successful render is not shown' 'true' ''
   else
-    report 'stderr of a successful render is not shown' 1 "err=${err}"
+    suite::report 'stderr of a successful render is not shown' 'false' "err=${err}"
   fi
 
   new_repo elsewhere "${GIT_INIT}"
@@ -320,9 +261,9 @@ function main() {
     "${SETUP_LINTED}"$'\n'"${TOOL_LINTED}" ''
   chezmoi_source="$(< "${tmp_root}/chezmoi-source")"
   if [[ "${chezmoi_source}" == "${repo}" ]]; then
-    report 'run from another directory renders with its own repository as source' 0 ''
+    suite::report 'run from another directory renders with its own repository as source' 'true' ''
   else
-    report 'run from another directory renders with its own repository as source' 1 \
+    suite::report 'run from another directory renders with its own repository as source' 'false' \
       "source=${chezmoi_source} want=${repo}"
   fi
 
@@ -337,9 +278,9 @@ function main() {
   rm --force -- "${tmp_root:?}/bin/grep"
   expect 'grep error on a template exits 2' "${EXIT_CANNOT_RUN}" '' 'setup'
   if [[ "${err}" == *"cannot read ${SETUP_PATH}"* ]]; then
-    report 'grep error names the template' 0 ''
+    suite::report 'grep error names the template' 'true' ''
   else
-    report 'grep error names the template' 1 "err=${err}"
+    suite::report 'grep error names the template' 'false' "err=${err}"
   fi
 
   new_repo template-not-shell "${GIT_INIT}"
@@ -355,9 +296,9 @@ function main() {
   run_lint "${CI_UNSET}"
   expect 'binary file skipped' "${EXIT_OK}" $'shellcheck nul-script\nshfmt nul-script' 'blob'
   if [[ "${err}" != *'null byte'* ]]; then
-    report 'NUL bytes read without a warning' 0 ''
+    suite::report 'NUL bytes read without a warning' 'true' ''
   else
-    report 'NUL bytes read without a warning' 1 "err=${err}"
+    suite::report 'NUL bytes read without a warning' 'false' "err=${err}"
   fi
 
   new_repo symlink "${GIT_INIT}"
@@ -399,9 +340,9 @@ function main() {
   run_lint "${CI_UNSET}"
   expect 'lint failure exits 1' "${EXIT_LINT_FAILED}" $'shellcheck bad\nshellcheck good\nshfmt good' ''
   if [[ "${err}" == *'a-bad.sh'* ]]; then
-    report 'lint failure names the file' 0 ''
+    suite::report 'lint failure names the file' 'true' ''
   else
-    report 'lint failure names the file' 1 "err=${err}"
+    suite::report 'lint failure names the file' 'false' "err=${err}"
   fi
 
   new_repo render-fail "${GIT_INIT}"
@@ -409,9 +350,9 @@ function main() {
   run_lint "${CI_UNSET}"
   expect 'template render failure exits 2' "${EXIT_CANNOT_RUN}" '' ''
   if [[ "${err}" == *"${RENDER_ERROR}"* && "${err}" == *"${BROKEN_TEMPLATE}"* ]]; then
-    report 'render failure shows chezmoi stderr and names the file' 0 ''
+    suite::report 'render failure shows chezmoi stderr and names the file' 'true' ''
   else
-    report 'render failure shows chezmoi stderr and names the file' 1 "err=${err}"
+    suite::report 'render failure shows chezmoi stderr and names the file' 'false' "err=${err}"
   fi
   run_lint "${CI_UNSET}" "${BROKEN_TEMPLATE}"
   expect 'args: template render failure exits 2' "${EXIT_CANNOT_RUN}" '' ''
@@ -437,9 +378,9 @@ function main() {
   expect 'CI: template whose script runs age --decrypt still linted' "${EXIT_OK}" \
     $'shellcheck keys rendered\nshfmt keys rendered' ''
   if [[ "${err}" == *'WARN'*'run_once_secret.tmpl'* ]]; then
-    report 'CI: skipped template is named in a warning' 0 ''
+    suite::report 'CI: skipped template is named in a warning' 'true' ''
   else
-    report 'CI: skipped template is named in a warning' 1 "err=${err}"
+    suite::report 'CI: skipped template is named in a warning' 'false' "err=${err}"
   fi
 
   printf '%d passed, %d failed\n' "${passed}" "${failed}"

@@ -26,6 +26,12 @@ shopt -s inherit_errexit
 IFS=$'\n\t'
 trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
 
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
 # Same pattern as the no-env-template-func hook in .pre-commit-config.yaml.
 readonly ENV_PATTERN='\benv\s+"'
 readonly EXIT_VIOLATIONS=1
@@ -36,43 +42,6 @@ readonly LINE_NUMBERS_NAME='line-numbers'
 
 # Temp directory for the line numbers of each file's matches; removed on exit.
 tmp_dir=''
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
 
 # @description Remove the temp directory, if one was made.
 # @noargs
@@ -95,7 +64,7 @@ function main() {
     exit 0
   fi
   if (($# == 0)); then
-    log_err 'no files given'
+    log::err 'no files given'
     exit "${EXIT_CANNOT_RUN}"
   fi
   trap remove_tmp_dir EXIT
@@ -108,7 +77,7 @@ function main() {
   local file plaintext line_no
   for file in "$@"; do
     if ! plaintext="$(chezmoi decrypt < "${file}" 2> /dev/null)"; then
-      log_err "cannot decrypt ${file}"
+      log::err "cannot decrypt ${file}"
       exit "${EXIT_CANNOT_RUN}"
     fi
     # cut keeps only the line numbers, so no plaintext reaches the temp file.
@@ -116,7 +85,7 @@ function main() {
     grep --line-number --perl-regexp "${ENV_PATTERN}" <<< "${plaintext}" \
       | cut --delimiter=: --fields=1 > "${line_numbers_file}" || pipe_status=("${PIPESTATUS[@]}")
     if ((pipe_status[0] != 0 && pipe_status[0] != GREP_NO_MATCH || pipe_status[1] != 0)); then
-      log_err "cannot search ${file}"
+      log::err "cannot search ${file}"
       exit "${EXIT_CANNOT_RUN}"
     fi
     mapfile -t line_numbers < "${line_numbers_file}"
