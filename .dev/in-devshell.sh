@@ -48,6 +48,7 @@ readonly -a KEEP_VARS=(
   'HOME'
   'IN_DEVSHELL'
   'NIX_SSL_CERT_FILE'
+  'SHLVL'
   'SKIP'
   'TERM'
 )
@@ -75,4 +76,7 @@ nix_args=(develop "${REPO_ROOT}" --ignore-environment --no-warn-dirty)
 for keep_var in "${KEEP_VARS[@]}"; do
   nix_args+=(--keep "${keep_var}")
 done
-exec nix "${nix_args[@]}" --command "$@"
+# With SHLVL unset or 0 and a socket on stdin, `bash -c` takes itself for a
+# remote shell and reads the user's startup files, which put host directories
+# on PATH. env sets it because bash lowers its own SHLVL on exec.
+exec env SHLVL=1 nix "${nix_args[@]}" --command "$@"

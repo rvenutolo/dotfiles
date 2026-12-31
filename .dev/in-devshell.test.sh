@@ -36,7 +36,7 @@ readonly STUB_MODE='755'
 # A status neither the wrapper nor the stub produces by itself.
 readonly COMMAND_STATUS=7
 # Everything the wrapper needs from the host besides nix.
-readonly -a REAL_TOOLS=('bash' 'date' 'dirname' 'realpath')
+readonly -a REAL_TOOLS=('bash' 'date' 'dirname' 'env' 'realpath')
 # Every variable the shell keeps, and no other.
 readonly -a KEPT_VARS=(
   'CI'
@@ -46,6 +46,7 @@ readonly -a KEPT_VARS=(
   'HOME'
   'IN_DEVSHELL'
   'NIX_SSL_CERT_FILE'
+  'SHLVL'
   'SKIP'
   'TERM'
 )
@@ -54,11 +55,13 @@ repo=''
 status=0
 err=''
 nix_env=''
+nix_shlvl=''
 declare -a nix_args=()
 
 # @description Install the stubs in tmp_root/bin. `nix` writes its arguments,
-# one per line, to nix-args and its GIT_* and IN_DEVSHELL variables to nix-env,
-# then exits with STUB_STATUS. `tool` writes its arguments to tool-args and
+# one per line, to nix-args, its GIT_* and IN_DEVSHELL variables to nix-env, and
+# its SHLVL to nix-shlvl, then exits with STUB_STATUS. bash raises SHLVL as it
+# starts, so the stub reads the value it was given from /proc. `tool` writes its arguments to tool-args and
 # exits with STUB_STATUS.
 # @noargs
 function write_stubs() {
@@ -68,6 +71,12 @@ printf '%s\n' "\$@" > '${tmp_root}/nix-args'
 for name in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE IN_DEVSHELL; do
   printf '%s=%s\n' "\${name}" "\${!name-unset}"
 done > '${tmp_root}/nix-env'
+mapfile -d '' -t given < "/proc/\$\$/environ"
+for assignment in "\${given[@]}"; do
+  if [[ "\${assignment}" == 'SHLVL='* ]]; then
+    printf '%s\n' "\${assignment#SHLVL=}" > '${tmp_root}/nix-shlvl'
+  fi
+done
 exit "\${STUB_STATUS:-0}"
 STUB
   cat > "${tmp_root}/bin/tool" << STUB
@@ -84,7 +93,7 @@ STUB
 # @arg $2 path PATH for the run
 # @arg $3 assignments newline-separated NAME=value environment for the run, or ''
 # @arg $@ arguments for the wrapper, after the first three
-# @set status, err, nix_args, nix_env
+# @set status, err, nix_args, nix_env, nix_shlvl
 function run_wrapper() {
   local -r cwd="$1"
   local -r path="$2"
@@ -96,17 +105,23 @@ function run_wrapper() {
     mapfile -t extra <<< "${assignments}"
   fi
   env_args+=("${extra[@]}")
-  rm --force -- "${tmp_root:?}/nix-args" "${tmp_root:?}/nix-env" "${tmp_root:?}/tool-args"
+  rm --force -- "${tmp_root:?}/nix-args" "${tmp_root:?}/nix-env" "${tmp_root:?}/nix-shlvl" \
+    "${tmp_root:?}/tool-args"
   status=0
-  # IN_DEVSHELL is set when the suite itself runs inside the shell.
-  (cd -- "${cwd}" && env --unset=IN_DEVSHELL "${env_args[@]}" "${repo}/.dev/in-devshell.sh" "$@") \
+  # IN_DEVSHELL is set when the suite itself runs inside the shell, and SHLVL
+  # whenever a shell runs it.
+  (cd -- "${cwd}" && env --unset=IN_DEVSHELL --unset=SHLVL "${env_args[@]}" "${repo}/.dev/in-devshell.sh" "$@") \
     > /dev/null 2> "${tmp_root}/stderr" || status=$?
   err="$(< "${tmp_root}/stderr")"
   nix_args=()
   nix_env=''
+  nix_shlvl=''
   if [[ -e "${tmp_root}/nix-args" ]]; then
     mapfile -t nix_args < "${tmp_root}/nix-args"
     nix_env="$(< "${tmp_root}/nix-env")"
+  fi
+  if [[ -e "${tmp_root}/nix-shlvl" ]]; then
+    nix_shlvl="$(< "${tmp_root}/nix-shlvl")"
   fi
 }
 
@@ -202,13 +217,17 @@ function main() {
   expect_refusal 'no command exits 2' 'usage: '
 
   run_wrapper "${repo}" "${stub_path}" '' tool a 'b c'
-  expect_equal "enters this repo's flake hermetically: starts with develop, the repo, and a wiped environment" \
-    "${EXIT_OK}"$'\n'"develop"$'\n'"${repo}"$'\n''--ignore-environment' \
-    "${status}"$'\n'"$(printf '%s\n' "${nix_args[@]:0:3}")"
+  expect_equal "enters this repo's flake hermetically: starts with develop, the repo, a wiped environment, and no dirty-tree warning" \
+    "${EXIT_OK}"$'\n'"develop"$'\n'"${repo}"$'\n--ignore-environment\n--no-warn-dirty' \
+    "${status}"$'\n'"$(printf '%s\n' "${nix_args[@]:0:4}")"
   expect_equal "enters this repo's flake hermetically: ends with the command, its arguments intact" \
     $'--command\ntool\na\nb c' "$(printf '%s\n' "${nix_args[@]: -4}")"
   expect_equal 'keeps the listed variables and no other' "$(printf '%s\n' "${KEPT_VARS[@]}")" "$(kept_names)"
   expect_equal 'tells the command it is inside the shell' 'IN_DEVSHELL=1' "${nix_env##*$'\n'}"
+
+  expect_equal 'gives nix SHLVL=1 when the caller has none' '1' "${nix_shlvl}"
+  run_wrapper "${repo}" "${stub_path}" 'SHLVL=0' tool
+  expect_equal 'gives nix SHLVL=1 when the caller has 0' '1' "${nix_shlvl}"
 
   run_wrapper "${other_repo}" "${stub_path}" '' tool
   expect_equal 'finds the flake from its own path' "${EXIT_OK} ${repo}" "${status} ${nix_args[1]:-}"
