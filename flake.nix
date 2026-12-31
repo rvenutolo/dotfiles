@@ -18,8 +18,10 @@
         inherit (pkgs) chezmoi;
       });
 
-      devShells = eachSystem (pkgs: {
-        default = pkgs.mkShellNoCC {
+      devShells = eachSystem (
+        pkgs:
+        let
+          # Each package is accounted for in .dev/required-tools.
           packages = with pkgs; [
             actionlint
             age
@@ -46,7 +48,14 @@
             util-linux
             yq-go
           ];
-        };
-      });
+        in
+        {
+          default = pkgs.mkShellNoCC {
+            inherit packages;
+            # Read by .dev/check-devshell.sh.
+            DEV_SHELL_BIN_DIRS = pkgs.lib.makeBinPath packages;
+          };
+        }
+      );
     };
 }

@@ -1,0 +1,64 @@
+# Executables the Nix dev shell must provide, each under what calls it. Read by
+# .dev/check-devshell.sh, which also requires an entry for every package in
+# flake.nix.
+
+# The actionlint hook.
+actionlint
+# .chezmoiscripts/run_once_before_01-get-keys.sh.tmpl.
+age
+# .dev/profile-data-dirs.test.sh.
+awk
+# Every script.
+bash
+# The check-added-large-files hook.
+check-added-large-files
+# The check-jsonschema hook.
+check-jsonschema
+# The check-shebang-scripts-are-executable hook.
+check-shebang-scripts-are-executable
+# The check-yaml hook.
+check-yaml
+# .dev/lint-bash.sh.
+chezmoi
+# exact_dot_etc/executable_nix-setcap.tmpl.
+cmp
+# .chezmoiscripts/run_once_before_01-get-keys.sh.tmpl.
+curl
+# The end-of-file-fixer hook.
+end-of-file-fixer
+# .dev/check-pin-digest-provenance.sh.
+find
+# .dev/lint-bash.sh.
+git
+# The gitleaks hook.
+gitleaks
+# .dev/lint-bash.sh.
+grep
+# The nixfmt hook.
+nixfmt
+# .dev/check-commit-message-length.test.sh.
+pre-commit
+# Every script in .dev/. The rest of coreutils comes in the same package.
+realpath
+# The renovate-config-validator hook.
+renovate-config-validator
+# .dev/get-keys.test.sh.
+script
+# .dev/check-commit-message-length.sh.
+sed
+# .dev/lint-bash.sh.
+shellcheck
+# .dev/lint-bash.sh.
+shfmt
+# .chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl.
+ssh
+# dot_local/bin/executable_ssh-add-unlock.
+ssh-add
+# dot_local/bin/executable_ssh-add-unlock.
+ssh-keygen
+# The trailing-whitespace hook.
+trailing-whitespace-fixer
+# The typos hook.
+typos
+# .dev/check-paths.sh.
+yq

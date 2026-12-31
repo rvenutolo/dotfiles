@@ -526,6 +526,11 @@ when git fails, a file cannot be read or rendered, or no shell file is found.
   environment is wiped except for a short list of variables, so a tool the flake
   does not declare is missing instead of coming from the host. It exits with the
   command's status, or 2 when no command is given or `nix` is missing.
+- `.dev/check-devshell.sh`, run through that wrapper, fails unless the packages
+  in `flake.nix` and the tools in `.dev/required-tools` account for each other,
+  `PATH` holds only Nix store directories, and no program a template looks up
+  with `lookPath` is in the shell. It exits 1 on a violation and 2 when it cannot
+  run.
 
 ### Shared libraries in `.dev/`
 
@@ -645,8 +650,9 @@ than by the repo they come from:
   `.dev/symlink-target-scripts.test.sh`, which runs the micro buffers and AWS
   cache directory scripts under a scratch `HOME`. `in-devshell-test` runs
   `.dev/in-devshell.test.sh`, the suite for the Nix dev shell wrapper, with a
-  stub `nix`. These are the
-  repo's own tests, not third-party linters; a change to any of these scripts
+  stub `nix`. `check-devshell-test` runs `.dev/check-devshell.test.sh`, the
+  suite for the dev shell check, against scratch package directories. These are
+  the repo's own tests, not third-party linters; a change to any of these scripts
   that breaks its suite fails the commit.
 
 Keep this list in step with the file: a hook nobody knows about is one nobody
