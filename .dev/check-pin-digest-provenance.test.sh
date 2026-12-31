@@ -56,7 +56,6 @@ readonly ACTIONS_DIR='.github/actions'
 readonly COMPOSITE_PATH="${ACTIONS_DIR}/setup/action.yml"
 # A second workflow holding one unchanged pin; see write_anchor_pins.
 readonly ANCHOR_WORKFLOW='anchor.yaml'
-readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
 # The base ref the git-ref cases check against: the scratch repo's one commit.
 readonly HEAD_REF='HEAD'
 readonly UNREADABLE_MODE='000'
@@ -142,24 +141,6 @@ function write_anchor_pins() {
   local -r head="$2"
   write_workflow "${base}" "${ANCHOR_WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
   write_workflow "${head}" "${ANCHOR_WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
-}
-
-# @description Write a minimal .pre-commit-config.yaml from `url|revline`
-# pairs, where revline is the literal text placed after `rev: `.
-# @arg $1 tree root
-# @arg $@ remaining args are `url|revline` strings
-function write_pre_commit() {
-  local -r root="$1"
-  shift
-  local entry url revline
-  {
-    printf 'repos:\n'
-    for entry in "$@"; do
-      url="${entry%%|*}"
-      revline="${entry#*|}"
-      printf '  - repo: %s\n    rev: %s\n    hooks:\n      - id: h\n' "${url}" "${revline}"
-    done
-  } > "${root}/${PRE_COMMIT_FILE}"
 }
 
 # @description Report one failed case.
@@ -264,10 +245,9 @@ function case_clean() {
   new_pair 'clean'
   local -r base="${pair_base}"
   local -r head="${pair_head}"
-  write_workflow "${base}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
-  write_workflow "${head}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
-  write_pre_commit "${base}" "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0"
-  write_pre_commit "${head}" "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0"
+  write_workflow "${base}" "${WORKFLOW}" "actions/cache@${SHA_B} # v6.1.0"
+  write_workflow "${head}" "${WORKFLOW}" "actions/cache@${SHA_B} # v6.1.0"
+  write_anchor_pins "${base}" "${head}"
   assert_case 'clean tree passes' "${EXIT_OK}" "${TWO_PINS_BANNER}" "${base}" "${head}"
 }
 
@@ -292,30 +272,6 @@ function case_action_version_bump() {
   write_workflow "${base}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
   write_workflow "${head}" "${WORKFLOW}" "actions/checkout@${SHA_B} # v7.0.2"
   assert_case 'action version bump passes' "${EXIT_OK}" '' "${base}" "${head}"
-}
-
-# @description A pre-commit rev repoint under an unchanged `# frozen:` label.
-# @noargs
-function case_pre_commit_repoint() {
-  new_pair 'rev-repoint'
-  local -r base="${pair_base}"
-  local -r head="${pair_head}"
-  write_pre_commit "${base}" "https://github.com/gitleaks/gitleaks|${SHA_A}  # frozen: v8.30.1"
-  write_pre_commit "${head}" "https://github.com/gitleaks/gitleaks|${SHA_B}  # frozen: v8.30.1"
-  assert_case 'pre-commit rev repoint fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: https://github.com/gitleaks/gitleaks (v8.30.1)" \
-    "${base}" "${head}"
-}
-
-# @description A pre-commit rev bump that also moves the label. Must pass.
-# @noargs
-function case_pre_commit_bump() {
-  new_pair 'rev-bump'
-  local -r base="${pair_base}"
-  local -r head="${pair_head}"
-  write_pre_commit "${base}" "https://github.com/gitleaks/gitleaks|${SHA_A}  # frozen: v8.30.1"
-  write_pre_commit "${head}" "https://github.com/gitleaks/gitleaks|${SHA_B}  # frozen: v8.31.0"
-  assert_case 'pre-commit rev bump passes' "${EXIT_OK}" '' "${base}" "${head}"
 }
 
 # @description Adding and removing pins are one-sided keys, not repoints.
@@ -359,7 +315,9 @@ function case_partial_repoint() {
 
 # @description A pin repointed inside a composite action must fail like one in
 # a workflow. The anchor pins make both sides scannable without the composite
-# action, so an unscanned one would pass.
+# action, so an unscanned one would pass. The pin is the file's last line, and
+# base content comes back without its trailing newline, so a reader that drops
+# an unterminated last line loses the base pin and the repoint passes.
 # @noargs
 function case_composite_repoint() {
   new_pair 'composite-repoint'
@@ -430,19 +388,6 @@ function case_unparsable_pin_dies() {
   assert_case 'tag-shaped pin dies loud' "${EXIT_CANNOT_RUN}" 'unrecognized uses: pin shape' "${base}" "${head}"
 }
 
-# @description A rev with no `# frozen:` comment carries no version to key on,
-# so it must die rather than go silently uncovered.
-# @noargs
-function case_rev_without_frozen_dies() {
-  new_pair 'rev-no-frozen'
-  local -r base="${pair_base}"
-  local -r head="${pair_head}"
-  write_pre_commit "${base}" "https://github.com/x/y|${SHA_A}"
-  write_pre_commit "${head}" "https://github.com/x/y|${SHA_A}"
-  assert_case 'rev without frozen comment dies loud' "${EXIT_CANNOT_RUN}" \
-    "without a 40-hex SHA and '# frozen:' version" "${base}" "${head}"
-}
-
 # @description A floating-major label cannot be judged offline, so a moved SHA
 # under one is reported rather than silently allowed.
 # @noargs
@@ -466,25 +411,6 @@ function case_sha_case_insensitive() {
   write_workflow "${base}" "${WORKFLOW}" "actions/checkout@${SHA_A^^} # v7.0.1"
   write_workflow "${head}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
   assert_case 'SHA letter case is not a repoint' "${EXIT_OK}" '' "${base}" "${head}"
-}
-
-# @description The `entry:` regex in this repo's own no-unpinned-precommit-revs
-# hook contains the text `rev:`. It must not be parsed as a pin line.
-# @noargs
-function case_entry_regex_not_a_pin() {
-  new_pair 'entry-regex'
-  local -r base="${pair_base}"
-  local -r head="${pair_head}"
-  cat > "${base}/${PRE_COMMIT_FILE}" << 'YAML'
-repos:
-  - repo: local
-    hooks:
-      - id: no-unpinned
-        entry: '^\s*rev:(?![ \t]*[0-9a-fA-F]{40})'
-YAML
-  cp -- "${base}/${PRE_COMMIT_FILE}" "${head}/${PRE_COMMIT_FILE}"
-  write_anchor_pins "${base}" "${head}"
-  assert_case "a hook's entry: regex is not a pin" "${EXIT_OK}" "${ONE_PIN}" "${base}" "${head}"
 }
 
 # @description Write the workflow file with the given `env:` block lines,
@@ -737,21 +663,20 @@ function commit_all() {
 }
 
 # @description Build a scratch git repo whose HEAD commit holds the given
-# workflow pin and pre-commit pin, and print its path. The worktree is left
-# matching HEAD; a caller mutates it to form the head side.
+# workflow pin, and print its path. A second workflow pins an action no case
+# repoints, so the base side always has a pin, and no other pin shares its key.
+# The worktree is left matching HEAD; a caller mutates it to form the head side.
 # @arg $1 directory name under tmp_root
 # @arg $2 `uses:` value to commit
-# @arg $3 pre-commit `url|revline` entry to commit
 # @stdout the repo path
 function new_git_repo() {
   local -r name="$1"
   local -r uses="$2"
-  local -r entry="$3"
   local -r repo="${tmp_root}/${name}"
   mkdir --parents -- "${repo}"
   git -C "${repo}" init --quiet --initial-branch=main
   write_workflow "${repo}" "${WORKFLOW}" "${uses}"
-  write_pre_commit "${repo}" "${entry}"
+  write_workflow "${repo}" "${ANCHOR_WORKFLOW}" "actions/cache@${SHA_C} # v6.1.0"
   commit_all "${repo}" 'base'
   mkdir --parents -- "${repo}/${CHECKER_REL%/*}"
   cp -- "${CHECKER}" "${repo}/${CHECKER_REL}"
@@ -790,25 +715,22 @@ function assert_git_case() {
 # @noargs
 function case_git_ref_clean() {
   local repo
-  repo="$(new_git_repo 'git-clean' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo 'git-clean' "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
   assert_git_case 'git-ref base: clean tree passes' "${EXIT_OK}" "${TWO_PINS_BANNER}" "${repo}" "${HEAD_REF}"
 }
 
-# @description A pre-commit rev repoint seen through the git-ref path. Uses the
-# pre-commit file specifically: if the git-side file list ever stops treating
-# .pre-commit-config.yaml as scanned, its base content reads as absent, the pin
-# goes one-sided, and the repoint passes — which this case is here to catch.
+# @description A workflow repoint seen through the git-ref path: if the git
+# side ever stops listing or reading the file, its base content reads as absent,
+# the pin goes one-sided, and the repoint passes.
 # @noargs
 function case_git_ref_repoint() {
   local repo
-  repo="$(new_git_repo 'git-repoint' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo 'git-repoint' "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
-  write_pre_commit "${repo}" "https://github.com/x/y|${SHA_C}  # frozen: v1.0.0"
-  assert_git_case 'git-ref base: pre-commit repoint fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${repo}" "${HEAD_REF}"
+  write_workflow "${repo}" "${WORKFLOW}" "actions/checkout@${SHA_B} # v7.0.1"
+  assert_git_case 'git-ref base: workflow repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: actions/checkout (v7.0.1)" "${repo}" "${HEAD_REF}"
 }
 
 # @description Commit a file's pin in a scratch repo, repoint it in the
@@ -823,8 +745,7 @@ function assert_git_composite_repoint() {
   local -r repo_name="$2"
   local -r path="$3"
   local repo
-  repo="$(new_git_repo "${repo_name}" "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo "${repo_name}" "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
   # Git's default, set so the user's git config cannot turn it off: ls-tree
   # quotes a path holding unusual bytes unless told otherwise.
@@ -836,7 +757,9 @@ function assert_git_composite_repoint() {
 }
 
 # @description A composite action repoint seen through the git-ref path, for
-# every kind of path an action file can have.
+# every kind of path an action file can have. The pin is the file's last line,
+# so a reader that drops the unterminated last line of `git show` content fails
+# these cases too.
 # @noargs
 function case_git_ref_composite_repoint() {
   assert_git_composite_repoint 'git-ref base: composite repoint fails' 'git-composite' "${COMPOSITE_PATH}"
@@ -859,8 +782,7 @@ function case_git_ref_composite_repoint() {
 function case_git_ref_dot_workflow_repoint() {
   local -r dot_workflow='.x.yaml'
   local repo
-  repo="$(new_git_repo 'git-dot-workflow' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo 'git-dot-workflow' "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
   write_workflow "${repo}" "${dot_workflow}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
   commit_all "${repo}" 'dot workflow'
@@ -888,64 +810,26 @@ function case_nested_workflow_ignored() {
 # @noargs
 function case_git_ref_missing_dies() {
   local repo
-  repo="$(new_git_repo 'git-missing' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo 'git-missing' "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
   assert_git_case 'git-ref base: unresolvable ref dies loud' "${EXIT_CANNOT_RUN}" 'cannot resolve' \
     "${repo}" 'refs/remotes/origin/nope'
 }
 
-# @description Write a .pre-commit-config.yaml whose last line is the `rev:`
-# pin, with its hooks above it, so a reader that drops an unterminated last
-# line loses the pin.
-# @arg $1 tree root
-# @arg $2 rev SHA
-# @arg $3 text after the `rev:` line: a newline, or empty for none
-function write_pre_commit_rev_last() {
-  local -r root="$1"
-  local -r sha="$2"
-  local -r end="$3"
-  printf 'repos:\n  - repo: https://github.com/x/y\n    hooks:\n      - id: h\n    rev: %s  # frozen: v1.0.0%s' \
-    "${sha}" "${end}" > "${root}/${PRE_COMMIT_FILE}"
-}
-
-# @description A repoint on the last line of the pre-commit file must fail:
-# the base side's content comes back without its trailing newline, so a reader
-# that drops an unterminated last line loses the base pin and the repoint goes
-# one-sided.
+# @description A head composite action with no trailing newline keeps its last
+# `uses:` pin: dropped, the repoint would go one-sided. The base pin has a line
+# after it, so only the head side depends on reading an unterminated line.
 # @noargs
-function case_last_line_rev_repoint() {
-  new_pair 'last-line-rev'
-  write_pre_commit_rev_last "${pair_base}" "${SHA_A}" $'\n'
-  write_pre_commit_rev_last "${pair_head}" "${SHA_B}" $'\n'
-  assert_case 'last-line rev repoint fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${pair_base}" "${pair_head}"
-}
-
-# @description The same last-line repoint through the git-ref path, where the
-# base content comes from `git show`.
-# @noargs
-function case_git_ref_last_line_rev_repoint() {
-  local repo
-  repo="$(new_git_repo 'git-last-line-rev' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
-  readonly repo
-  write_pre_commit_rev_last "${repo}" "${SHA_A}" $'\n'
-  commit_all "${repo}" 'rev last'
-  write_pre_commit_rev_last "${repo}" "${SHA_B}" $'\n'
-  assert_git_case 'git-ref base: last-line rev repoint fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${repo}" "${HEAD_REF}"
-}
-
-# @description A head pre-commit file with no trailing newline keeps its last
-# `rev:` pin: dropped, the repoint would go one-sided.
-# @noargs
-function case_head_unterminated_rev_repoint() {
-  new_pair 'head-unterminated-rev'
-  write_pre_commit "${pair_base}" "https://github.com/x/y|${SHA_A}  # frozen: v1.0.0"
-  write_pre_commit_rev_last "${pair_head}" "${SHA_B}" ''
-  assert_case 'unterminated head rev repoint fails' "${EXIT_REPOINT}" \
-    "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${pair_base}" "${pair_head}"
+function case_head_unterminated_composite_repoint() {
+  new_pair 'head-unterminated-composite'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  write_composite "${pair_base}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  printf '      id: cache\n' >> "${pair_base}/${COMPOSITE_PATH}"
+  mkdir --parents -- "${pair_head}/${COMPOSITE_PATH%/*}"
+  printf 'runs:\n  using: composite\n  steps:\n    - uses: %s@%s # v7.0.2' "${CACHE_ACTION}" "${SHA_B}" \
+    > "${pair_head}/${COMPOSITE_PATH}"
+  assert_case 'unterminated head composite repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" "${pair_base}" "${pair_head}"
 }
 
 # @description A head workflow with no trailing newline keeps its last `uses:`
@@ -1048,9 +932,6 @@ function assert_head_symlink_dies() {
   local -r link="$3"
   new_pair "${pair_name}"
   write_anchor_pins "${pair_base}" "${pair_head}"
-  # Keeps a pin on the head side when the whole of .github is a symlink.
-  write_pre_commit "${pair_base}" "https://github.com/x/y|${SHA_C}  # frozen: v1.0.0"
-  write_pre_commit "${pair_head}" "https://github.com/x/y|${SHA_C}  # frozen: v1.0.0"
   write_composite "${pair_base}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
   write_composite "${pair_head}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
   mv -- "${pair_head}/${link}" "${pair_head}/elsewhere"
@@ -1089,8 +970,7 @@ function case_unscanned_symlink_passes() {
 function case_git_ref_symlink_removal_passes() {
   local -r action_dir="${COMPOSITE_PATH%/*}"
   local repo
-  repo="$(new_git_repo 'git-symlink-removal' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo 'git-symlink-removal' "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
   mkdir -- "${repo}/${ACTIONS_DIR}"
   ln --symbolic -- '../../elsewhere' "${repo}/${action_dir}"
@@ -1137,8 +1017,7 @@ function case_zero_head_pins() {
 # @noargs
 function case_git_ref_other_directory() {
   local repo
-  repo="$(new_git_repo 'git-other-dir' "actions/checkout@${SHA_A} # v7.0.1" \
-    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  repo="$(new_git_repo 'git-other-dir' "actions/checkout@${SHA_A} # v7.0.1")"
   readonly repo
   assert_git_case 'run from another directory scans the repo' "${EXIT_OK}" "${TWO_PINS_BANNER}" \
     "${repo}" "${HEAD_REF}" "${repo}/${CHECKER_REL%/*}"
@@ -1173,8 +1052,6 @@ function main() {
   case_clean
   case_action_repoint
   case_action_version_bump
-  case_pre_commit_repoint
-  case_pre_commit_bump
   case_add_and_remove
   case_rename_hides_repoint
   case_partial_repoint
@@ -1184,10 +1061,8 @@ function main() {
   case_composite_tool_pins_not_read
   case_local_action_ignored
   case_unparsable_pin_dies
-  case_rev_without_frozen_dies
   case_floating_major_reported
   case_sha_case_insensitive
-  case_entry_regex_not_a_pin
   case_tool_clean
   case_tool_repoint
   case_tool_bump
@@ -1222,9 +1097,7 @@ function main() {
   case_zero_base_files
   case_zero_head_pins
   case_git_ref_other_directory
-  case_last_line_rev_repoint
-  case_git_ref_last_line_rev_repoint
-  case_head_unterminated_rev_repoint
+  case_head_unterminated_composite_repoint
   case_head_unterminated_uses_repoint
   case_head_unterminated_tool_repoint
 

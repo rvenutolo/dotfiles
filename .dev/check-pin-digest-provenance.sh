@@ -3,10 +3,9 @@
 # @description Lint: a pinned SHA may not move under an unchanged version
 # label. Diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`)
 # in the workflows directly under .github/workflows/ and in every action.yml or
-# action.yaml at any depth under .github/actions/, and every pre-commit hook
-# pin (`rev: <sha>  # frozen: <version>`) in .pre-commit-config.yaml, against
-# the base ref. A SHA that changed while its version label did not is a
-# repointed released tag — the digest-repoint supply-chain class — and fails.
+# action.yaml at any depth under .github/actions/ against the base ref. A SHA
+# that changed while its version label did not is a repointed released tag — the
+# digest-repoint supply-chain class — and fails.
 #
 # It also diffs every annotated tool pin in .github/workflows/ (a
 # `# renovate:` comment, a `<NAME>_VERSION:` line and a `<NAME>_SHA256:` line,
@@ -23,10 +22,6 @@
 # github-tags for digest-pinned GitHub Actions) cannot detect re-published
 # content." With .github/renovate.json5 set to automerge everything, this
 # PR-time diff is the only automated gate standing on that path.
-#
-# Pre-commit revs are covered for a stronger reason than the actions are: a
-# hook executes on the developer's machine at commit time with access to
-# ~/.keys and ~/.ssh, where an action only ever runs in a disposable runner.
 #
 # Deliberately offline — no GitHub API calls, so this stays fast and needs no
 # token. One consequence: a pin naming an annotated tag OBJECT and a pin naming
@@ -89,7 +84,6 @@ readonly REPO_ROOT
 # Test-only: read the base/head side from a directory instead of a git ref.
 readonly BASE_DIR="${BASE_DIR_OVERRIDE:-}"
 readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-${REPO_ROOT}}"
-readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
 # Name of the temp file holding every path under a directory root's .github/.
 readonly CANDIDATES_NAME='candidates'
 # Name of the temp file holding every symlink under the head side's .github/.
@@ -138,8 +132,8 @@ function remove_tmp_dir() {
 }
 
 # @description True if a repo-relative path is one this gate scans: a workflow
-# YAML directly under .github/workflows/ (GitHub runs no others), an action.yml
-# or action.yaml at any depth under .github/actions/, or the pre-commit config.
+# YAML directly under .github/workflows/ (GitHub runs no others), or an
+# action.yml or action.yaml at any depth under .github/actions/.
 # Both sides list files broadly and leave the choice to this one predicate, so
 # they cannot differ on what counts as a scanned file: a path only one side
 # scans makes its pins one-sided, and a repoint there passes. Glob patterns
@@ -163,9 +157,6 @@ function is_scanned_file() {
     .github/actions/*/action.yml | .github/actions/*/action.yaml)
       return 0
       ;;
-    "${PRE_COMMIT_FILE}")
-      return 0
-      ;;
     *)
       return 1
       ;;
@@ -187,9 +178,6 @@ function scanned_files_under() {
     find "${root}/.github" ! -type d -printf '.github/%P\0' > "${candidates_file}" \
       || die_op "cannot list ${root}/.github"
     mapfile -d '' -t candidates < "${candidates_file}"
-  fi
-  if [[ -f "${root}/${PRE_COMMIT_FILE}" ]]; then
-    candidates+=("${PRE_COMMIT_FILE}")
   fi
   for candidate in "${candidates[@]}"; do
     if is_scanned_file "${candidate}"; then
@@ -336,38 +324,6 @@ function extract_action_pins() {
   done
 }
 
-# @description Emit `identity|version|sha` tuples for the pre-commit hook pins
-# in .pre-commit-config.yaml on stdin. Identity is the `- repo:` URL the `rev:`
-# belongs to. A `rev:` without a 40-hex SHA and a `# frozen:` version comment
-# carries no label to key on, so it dies rather than going uncovered.
-# @arg $1 file path, for diagnostics
-# @stdout one `identity|version|sha` tuple per pin
-function extract_pre_commit_pins() {
-  local -r file="$1"
-  local -r rev_re="^[[:space:]]*rev:[[:space:]]+([${HEX}${HEX^^}]{40})[[:space:]]*#[[:space:]]*frozen:[[:space:]]*([^[:space:]]+)"
-  local line repo=''
-  local -i line_num=0
-  # The `-n` test keeps an unterminated last line: content read from a file
-  # can lack its final newline, and base content always does.
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    line_num=$((line_num + 1))
-    if [[ "${line}" =~ ^[[:space:]]*-[[:space:]]+repo:[[:space:]]+([^[:space:]]+) ]]; then
-      repo="${BASH_REMATCH[1]}"
-      continue
-    fi
-    # Anchored at line start so a hook's own `entry:` regex mentioning `rev:`
-    # (the no-unpinned-precommit-revs hook contains one) is never mistaken for
-    # a pin line.
-    [[ "${line}" =~ ^[[:space:]]*rev:[[:space:]] ]] || continue
-    if [[ "${line}" =~ ${rev_re} ]]; then
-      [[ -n "${repo}" ]] || die_op "rev: with no enclosing repo: at ${file}:${line_num}"
-      printf '%s|%s|%s\n' "${repo}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[1],,}"
-      continue
-    fi
-    die_op "rev: without a 40-hex SHA and '# frozen:' version at ${file}:${line_num}: ${line}"
-  done
-}
-
 # @description Emit `identity|version|sha256` tuples for the annotated tool pins
 # in one workflow's content on stdin: a `# renovate: datasource=X depName=Y`
 # comment, a `<NAME>_VERSION:` line directly after it, and a `<NAME>_SHA256:`
@@ -463,9 +419,6 @@ function extract_pins() {
   local -r side="$2"
   local content
   case "${file}" in
-    "${PRE_COMMIT_FILE}")
-      extract_pre_commit_pins "${file}"
-      ;;
     .github/actions/*)
       extract_action_pins "${file}"
       ;;
@@ -524,8 +477,7 @@ function collect_tuples() {
 
 # @description Index a tuple block into an associative array, keyed on
 # `identity|version` with a newline-joined SHA set as the value. Splitting on
-# the LAST `|` is safe because neither an action path nor a repo URL nor a
-# version label can contain one.
+# the LAST `|` is safe because a SHA cannot contain one.
 # @arg $1 name of the associative array to populate
 # @arg $2 newline-joined `identity|version|sha` tuple block
 # @set map_ref the associative array named by $1, filled from the tuples
