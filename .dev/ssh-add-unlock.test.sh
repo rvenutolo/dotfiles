@@ -27,6 +27,8 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 readonly SUBJECT="${SCRIPT_DIR}/../dot_local/bin/executable_ssh-add-unlock"
 readonly EXIT_OK=0
 readonly EXIT_FAILED=1
@@ -51,39 +53,10 @@ readonly DISPLAY_NONE='none'
 readonly WITH_ASKPASS='askpass'
 readonly WITHOUT_ASKPASS='no-askpass'
 
-tmp_root=''
 # The script run_subject runs: the real one, or a copy from make_subject.
 subject="${SUBJECT}"
-declare -i passed=0
-declare -i failed=0
 status=0
 err=''
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Write a stub command whose body is read from stdin.
 # @arg $1 dir directory to write it in
@@ -191,7 +164,7 @@ function add_log() {
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
     printf '%s\n' 'cannot create a temp directory' >&2
     exit "${EXIT_CANNOT_RUN}"
@@ -222,42 +195,42 @@ STUB
   local -r other_listing="256 ${OTHER_FINGERPRINT} other (ED25519)"
 
   run_subject "${DISPLAY_NONE}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'no display: exits 0 silently without adding' \
+  suite::report 'no display: exits 0 silently without adding' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && -z "$(add_log)" ]] && printf '%s' 'true')" \
     "status=${status} err=${err} add=$(add_log)"
 
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" '' 0 "${other_listing}" 0
-  report 'key variable unset: exits 1 with one ERROR line' \
+  suite::report 'key variable unset: exits 1 with one ERROR line' \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR PERSONAL_SSH_PRIVATE_KEY is unset'*
       && "${err}" != *$'\n'* && -z "$(add_log)" ]] && printf '%s' 'true')" "status=${status} err=${err}"
 
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${tmp_root}/missing" 0 "${other_listing}" 0
-  report 'key file missing: exits 1 with one ERROR line' \
+  suite::report 'key file missing: exits 1 with one ERROR line' \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *"ERROR private key not found: ${tmp_root}/missing"*
       && "${err}" != *$'\n'* && -z "$(add_log)" ]] && printf '%s' 'true')" "status=${status} err=${err}"
 
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}"$'\n'"${KEYGEN_LISTING}" 0
-  report 'key already loaded: exits 0 without adding' \
+  suite::report 'key already loaded: exits 0 without adding' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${err}" == *"INFO  already loaded: ${key} (${KEY_FINGERPRINT})"*
       && -z "$(add_log)" ]] && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
 
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'key not loaded: adds the key through the askpass' \
+  suite::report 'key not loaded: adds the key through the askpass' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == "${expected_add}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err} add=$(add_log)"
 
   run_subject "${DISPLAY_WAYLAND}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'wayland display only: adds the key' \
+  suite::report 'wayland display only: adds the key' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == "${expected_add}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err} add=$(add_log)"
 
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 '' "${AGENT_UNREACHABLE}"
-  report 'agent unreachable: adds the key' \
+  suite::report 'agent unreachable: adds the key' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == "${expected_add}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err} add=$(add_log)"
 
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 1 "${KEYGEN_LISTING}" 0
-  report 'fingerprint unreadable: adds the key' \
+  suite::report 'fingerprint unreadable: adds the key' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == "${expected_add}" ]] && printf '%s' 'true')" \
     "status=${status} err=${err} add=$(add_log)"
 
@@ -274,24 +247,24 @@ STUB
     "${askpass_dir}/executable" 'ksshaskpass'
   subject="${copy}"
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'askpass: first executable absolute candidate wins over a later bare name' \
+  suite::report 'askpass: first executable absolute candidate wins over a later bare name' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${askpass_dir}/executable "* ]] \
       && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
 
   make_subject "${copy}" "${askpass_dir}/not-executable" 'ksshaskpass' "${askpass_dir}/executable"
   run_subject "${DISPLAY_X}" "${WITH_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'askpass: bare name on PATH wins over a later absolute candidate' \
+  suite::report 'askpass: bare name on PATH wins over a later absolute candidate' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${tmp_root}/bin/ksshaskpass "* ]] \
       && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
 
   run_subject "${DISPLAY_X}" "${WITHOUT_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'askpass: bare name missing from PATH falls through to the absolute candidate' \
+  suite::report 'askpass: bare name missing from PATH falls through to the absolute candidate' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "$(add_log)" == *"askpass=${askpass_dir}/executable "* ]] \
       && printf '%s' 'true')" "status=${status} err=${err} add=$(add_log)"
 
   make_subject "${copy}" "${askpass_dir}/missing" "${askpass_dir}/not-executable" 'ksshaskpass'
   run_subject "${DISPLAY_X}" "${WITHOUT_ASKPASS}" "${key}" 0 "${other_listing}" 0
-  report 'askpass: none usable: exits 1 with one ERROR line' \
+  suite::report 'askpass: none usable: exits 1 with one ERROR line' \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR no askpass binary found'*
       && "${err}" != *$'\n'* && -z "$(add_log)" ]] && printf '%s' 'true')" "status=${status} err=${err}"
   subject="${SUBJECT}"

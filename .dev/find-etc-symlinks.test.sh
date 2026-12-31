@@ -26,6 +26,8 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 readonly SUBJECT="${SCRIPT_DIR}/../exact_dot_etc/executable_find-etc-symlinks"
 readonly SUBJECT_NAME='find-etc-symlinks'
 readonly EXIT_OK=0
@@ -35,37 +37,8 @@ readonly EXIT_CANNOT_RUN=2
 readonly -a REAL_TOOLS=('bash' 'date' 'dirname' 'realpath')
 readonly STUB_MODE='755'
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 status=0
 err=''
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Run the installed copy from a working directory with a PATH,
 # and record its exit status and stderr.
@@ -101,7 +74,7 @@ function args_are_own_dir() {
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   local scratch
   if ! scratch="$(mktemp --directory)"; then
     printf '%s\n' 'cannot create a temp directory' >&2
@@ -134,17 +107,17 @@ STUB
   local -r stub_path="${tmp_root}/bin:${tmp_root}/tools"
 
   run_subject "${tmp_root}/elsewhere" "${stub_path}"
-  report 'run from another directory: exits 0' \
+  suite::report 'run from another directory: exits 0' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" ]] && printf '%s' 'true')" "status=${status} err=${err}"
-  report 'run from another directory: searches /etc for its own directory' \
+  suite::report 'run from another directory: searches /etc for its own directory' \
     "$(args_are_own_dir)" "args=$(< "${STUB_LOG}")"
 
   run_subject "${tmp_root}/etc" "${stub_path}"
-  report 'run from its own directory: searches /etc for its own directory' \
+  suite::report 'run from its own directory: searches /etc for its own directory' \
     "$(args_are_own_dir)" "args=$(< "${STUB_LOG}")"
 
   run_subject "${tmp_root}/elsewhere" "${tmp_root}/tools"
-  report 'find-symlinks missing: exits 1 with one ERROR line naming it' \
+  suite::report 'find-symlinks missing: exits 1 with one ERROR line naming it' \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR '*'find-symlinks'* && "${err}" != *$'\n'* ]] \
       && printf '%s' 'true')" "status=${status} err=${err}"
 

@@ -27,6 +27,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly TEMPLATE="${REPO_ROOT}/.chezmoiscripts/run_once_before_01-get-keys.sh.tmpl"
@@ -53,78 +57,12 @@ readonly KEYS_DIR_LINE='readonly KEYS_DIR="${HOME}/'
 readonly STDIN_NONE='none'
 readonly STDIN_TTY='tty'
 
-tmp_root=''
 rendered=''
-declare -i passed=0
-declare -i failed=0
 status=0
 err=''
 declare -i decrypt_calls=0
 declare -i identity_calls=0
 declare -i curl_calls=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Print the content the stub curl serves for a key file.
 # @arg $1 name key file name
@@ -164,11 +102,11 @@ function render() {
 \"crypt_id_ed25519_pub\":\"${pub_sum}\"}}"
   rendered="${tmp_root}/get-keys.sh"
   if ! chezmoi execute-template --source "${REPO_ROOT}" --override-data "${data}" < "${TEMPLATE}" > "${rendered}"; then
-    log_err "cannot render ${TEMPLATE}"
+    log::err "cannot render ${TEMPLATE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
   if ! grep --quiet --fixed-strings -- "${KEYS_DIR_LINE}${KEYS_REL}\"" "${rendered}"; then
-    log_err "rendered script keeps its keys outside HOME/${KEYS_REL}: ${rendered}"
+    log::err "rendered script keeps its keys outside HOME/${KEYS_REL}: ${rendered}"
     exit "${EXIT_CANNOT_RUN}"
   fi
 }
@@ -239,7 +177,7 @@ function run_case() {
         /dev/null < /dev/null > /dev/null || status=$?
       ;;
     *)
-      log_err "run_case: unknown stdin mode: ${stdin}"
+      log::err "run_case: unknown stdin mode: ${stdin}"
       exit "${EXIT_CANNOT_RUN}"
       ;;
   esac
@@ -271,13 +209,13 @@ function main() {
   local tool
   for tool in 'chezmoi' 'script' 'sha256sum'; do
     if ! command -v "${tool}" > /dev/null 2>&1; then
-      log_err "${tool} not found"
+      log::err "${tool} not found"
       exit "${EXIT_CANNOT_RUN}"
     fi
   done
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
-    log_err 'cannot create a temp directory'
+    log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
   render
@@ -291,7 +229,7 @@ function main() {
     && [[ ! -e "${dir}/home/${KEYS_REL}/${AGE_KEY_NAME}" ]]; then
     ok='true'
   fi
-  report 'no terminal on stdin fails before any passphrase prompt' "${ok}" \
+  suite::report 'no terminal on stdin fails before any passphrase prompt' "${ok}" \
     "status=${status} decrypt_calls=${decrypt_calls} err=${err}"
 
   dir="${tmp_root}/always-fails"
@@ -303,7 +241,7 @@ function main() {
     && [[ ! -e "${dir}/home/${KEYS_REL}/${AGE_KEY_NAME}" ]]; then
     ok='true'
   fi
-  report "failing passphrase stops after ${MAX_PASSPHRASE_TRIES} tries" "${ok}" \
+  suite::report "failing passphrase stops after ${MAX_PASSPHRASE_TRIES} tries" "${ok}" \
     "status=${status} decrypt_calls=${decrypt_calls} identity_calls=${identity_calls} err=${err}"
 
   dir="${tmp_root}/third-try"
@@ -318,7 +256,7 @@ function main() {
       ok='false'
     fi
   done
-  report 'passphrase right on the third try decrypts every key' "${ok}" \
+  suite::report 'passphrase right on the third try decrypts every key' "${ok}" \
     "status=${status} decrypt_calls=${decrypt_calls} identity_calls=${identity_calls} err=${err}"
 
   dir="${tmp_root}/keys-present"
@@ -332,7 +270,7 @@ function main() {
   if ((status == EXIT_OK && curl_calls == 0 && decrypt_calls == 0 && identity_calls == 0)); then
     ok='true'
   fi
-  report 'keys already present need no terminal, download, or decrypt' "${ok}" \
+  suite::report 'keys already present need no terminal, download, or decrypt' "${ok}" \
     "status=${status} curl_calls=${curl_calls} decrypt_calls=${decrypt_calls} err=${err}"
 
   dir="${tmp_root}/checksum-mismatch"
@@ -344,7 +282,7 @@ function main() {
     && [[ "${err}" == *"checksum mismatch for ${AGE_KEY_NAME}"* ]]; then
     ok='true'
   fi
-  report 'checksum mismatch fails before decrypting' "${ok}" \
+  suite::report 'checksum mismatch fails before decrypting' "${ok}" \
     "status=${status} decrypt_calls=${decrypt_calls} err=${err}"
 
   dir="${tmp_root}/empty-download"
@@ -356,7 +294,7 @@ function main() {
     && [[ "${err}" == *'age key file content is empty'* ]]; then
     ok='true'
   fi
-  report 'empty download fails before decrypting' "${ok}" \
+  suite::report 'empty download fails before decrypting' "${ok}" \
     "status=${status} decrypt_calls=${decrypt_calls} err=${err}"
 
   printf '%d passed, %d failed\n' "${passed}" "${failed}"

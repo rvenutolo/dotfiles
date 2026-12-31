@@ -26,6 +26,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly TEMPLATE="${REPO_ROOT}/.chezmoiscripts/run_before_02-validate-env.sh.tmpl"
@@ -43,75 +47,9 @@ readonly FLAGS_TWO='true true false'
 readonly OS_RELEASE_ABSENT='-'
 readonly STALE_HINT="stale flags; rerun 'chezmoi init'"
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 declare -i case_count=0
 status=0
 err=''
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Render the template with the given baked flags and a fixture
 # os-release, run it, and record its exit status and stderr.
@@ -138,7 +76,7 @@ function run_with() {
   if ! chezmoi execute-template --source "${REPO_ROOT}" \
     --override-data "{\"is_arch\":${arch},\"is_debian\":${debian},\"is_fedora\":${fedora}}" \
     < "${dir}/script.tmpl" > "${dir}/script.sh"; then
-    log_err "cannot render ${TEMPLATE}"
+    log::err "cannot render ${TEMPLATE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
   status=0
@@ -159,7 +97,7 @@ function expect_pass() {
   if ((status == EXIT_OK)) && [[ -z "${err}" ]]; then
     ok='true'
   fi
-  report "${name}" "${ok}" "status=${status} err=${err}"
+  suite::report "${name}" "${ok}" "status=${status} err=${err}"
 }
 
 # @description Run a case that must fail: exit 1 with one stderr line holding
@@ -178,23 +116,23 @@ function expect_fail() {
   if ((status == EXIT_FAILED)) && [[ "${err}" != *$'\n'* && "${err}" == *"${message}"* ]]; then
     ok='true'
   fi
-  report "${name}" "${ok}" "status=${status} err=${err}"
+  suite::report "${name}" "${ok}" "status=${status} err=${err}"
 }
 
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
   if ! command -v 'chezmoi' > /dev/null 2>&1; then
-    log_err 'chezmoi not found'
+    log::err 'chezmoi not found'
     exit "${EXIT_CANNOT_RUN}"
   fi
   if ! grep --quiet --fixed-strings -- "${OS_RELEASE_LITERAL}" "${TEMPLATE}"; then
-    log_err "os-release path not found in ${TEMPLATE}: ${OS_RELEASE_LITERAL}"
+    log::err "os-release path not found in ${TEMPLATE}: ${OS_RELEASE_LITERAL}"
     exit "${EXIT_CANNOT_RUN}"
   fi
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
-    log_err 'cannot create a temp directory'
+    log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
 

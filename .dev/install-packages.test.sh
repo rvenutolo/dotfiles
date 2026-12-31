@@ -27,6 +27,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly TEMPLATE="${REPO_ROOT}/.chezmoiscripts/run_onchange_before_00-install-packages.sh.tmpl"
@@ -37,75 +41,9 @@ readonly EXIT_CANNOT_RUN=2
 readonly OS_RELEASE_LOOKUP='get .chezmoi "osRelease" | default dict'
 readonly STUB_MODE='755'
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 status=0
 err=''
 calls=''
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Render the template as on a host whose os-release has the given
 # ID and ID_LIKE, and run it with the stub sudo, recording its exit status,
@@ -124,7 +62,7 @@ function run_as() {
   printf '%s\n' "${template_text/"${OS_RELEASE_LOOKUP}"/"dict \"id\" \"${id}\" \"idLike\" \"${id_like}\""}" \
     > "${dir}/script.tmpl"
   if ! chezmoi execute-template --source "${REPO_ROOT}" < "${dir}/script.tmpl" > "${dir}/script.sh"; then
-    log_err "cannot render ${TEMPLATE} for ${id}"
+    log::err "cannot render ${TEMPLATE} for ${id}"
     exit "${EXIT_CANNOT_RUN}"
   fi
   cat > "${dir}/bin/sudo" << 'STUB'
@@ -158,23 +96,23 @@ function expect_calls() {
   if ((status == EXIT_OK)) && [[ "${calls}" == "${want}" ]]; then
     ok='true'
   fi
-  report "${name}" "${ok}" "status=${status} calls=${calls} err=${err}"
+  suite::report "${name}" "${ok}" "status=${status} calls=${calls} err=${err}"
 }
 
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
   if ! command -v 'chezmoi' > /dev/null 2>&1; then
-    log_err 'chezmoi not found'
+    log::err 'chezmoi not found'
     exit "${EXIT_CANNOT_RUN}"
   fi
   if ! grep --quiet --fixed-strings -- "${OS_RELEASE_LOOKUP}" "${TEMPLATE}"; then
-    log_err "osRelease lookup not found in ${TEMPLATE}: ${OS_RELEASE_LOOKUP}"
+    log::err "osRelease lookup not found in ${TEMPLATE}: ${OS_RELEASE_LOOKUP}"
     exit "${EXIT_CANNOT_RUN}"
   fi
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
-    log_err 'cannot create a temp directory'
+    log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
 
@@ -198,7 +136,7 @@ function main() {
   if ((status == EXIT_FAILED)) && [[ -z "${calls}" && "${err}" == *'Unknown distro'* ]]; then
     ok='true'
   fi
-  report 'unknown distro fails without running a package manager' "${ok}" \
+  suite::report 'unknown distro fails without running a package manager' "${ok}" \
     "status=${status} calls=${calls} err=${err}"
 
   printf '%d passed, %d failed\n' "${passed}" "${failed}"

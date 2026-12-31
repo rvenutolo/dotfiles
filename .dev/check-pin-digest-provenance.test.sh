@@ -33,7 +33,13 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 1
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 1
 readonly CHECKER="${SCRIPT_DIR}/check-pin-digest-provenance.sh"
+# The library the checker sources from beside itself.
+readonly LOG_LIB="${SCRIPT_DIR}/log.bash"
 # Where the git-ref cases install a copy of the checker inside their scratch
 # repo: the checker finds the repo it checks from its own path, so a copy run
 # from the real repo would scan the real repo instead of the scratch one.
@@ -81,54 +87,6 @@ readonly ONE_PIN='1 pin(s)'
 
 pair_base=''
 pair_head=''
-declare -i passed=0
-declare -i failed=0
-tmp_root=''
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, tmp_root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
 
 # @description Write a minimal workflow file containing the given `uses:` lines.
 # @arg $1 tree root
@@ -178,26 +136,6 @@ function write_pre_commit() {
   } > "${root}/${PRE_COMMIT_FILE}"
 }
 
-# @description Count the error lines in checker output: ERR-trap lines and
-# ERROR log lines. An operational failure is one fact, so it must print one
-# error line, not one per command substitution the exit passes through.
-# @arg $1 checker output
-# @stdout the count
-function count_error_lines() {
-  local -r output="$1"
-  local line
-  local -i count=0
-  while IFS= read -r line; do
-    case "${line}" in
-      'error: line '* | *'] ERROR '*)
-        count=$((count + 1))
-        ;;
-      *) ;;
-    esac
-  done <<< "${output}"
-  printf '%d\n' "${count}"
-}
-
 # @description Report one failed case.
 # @arg $1 case name
 # @arg $2 what went wrong
@@ -245,7 +183,7 @@ function record_verdict() {
   fi
   if ((want_code == EXIT_CANNOT_RUN)); then
     local error_lines
-    error_lines="$(count_error_lines "${output}")"
+    error_lines="$(suite::count_error_lines "${output}")"
     readonly error_lines
     if ((error_lines != 1)); then
       record_failure "${name}" "${error_lines} error lines, want 1" "${output}"
@@ -743,6 +681,7 @@ function new_git_repo() {
   commit_all "${repo}" 'base'
   mkdir --parents -- "${repo}/${CHECKER_REL%/*}"
   cp -- "${CHECKER}" "${repo}/${CHECKER_REL}"
+  cp -- "${LOG_LIB}" "${repo}/${CHECKER_REL%/*}/"
   printf '%s\n' "${repo}"
 }
 
@@ -983,7 +922,7 @@ function case_git_ref_other_directory() {
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   tmp_root="$(mktemp --directory)"
   # Git exports GIT_DIR, GIT_INDEX_FILE and friends to hooks, and this suite
   # runs as a pre-commit hook. Inherited, they make every `git -C <scratch>`
@@ -1051,7 +990,7 @@ function main() {
 }
 
 if [[ ! -x "${CHECKER}" ]]; then
-  log_err "checker not executable: ${CHECKER}"
+  log::err "checker not executable: ${CHECKER}"
   exit 1
 fi
 

@@ -25,6 +25,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 1
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 1
 readonly WRAPPER="${SCRIPT_DIR}/../dot_local/bin/executable_chezmoi-claude"
 readonly MARKER='PAYLOAD_RAN'
 readonly EXIT_OK=0
@@ -35,75 +39,9 @@ readonly STUB_COUNT='count'
 readonly STUB_MODE='755'
 readonly CONFIG_REL='chezmoi-claude/chezmoi.toml'
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 out=''
 err=''
 status=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 verdict 0 for pass, anything else for fail
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r verdict="$2"
-  local -r detail="$3"
-  if [[ "${verdict}" == '0' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Run the wrapper with a scratch environment, capturing stdout,
 # stderr and exit status into out, err and status.
@@ -157,7 +95,7 @@ printf '%s\n' "$#"
 STUB
       ;;
     *)
-      log_err "write_stub: unknown mode: ${mode}"
+      log::err "write_stub: unknown mode: ${mode}"
       exit 1
       ;;
   esac
@@ -167,7 +105,7 @@ STUB
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   tmp_root="$(mktemp --directory)"
   mkdir --parents -- "${tmp_root}/bin"
   write_stub "${STUB_ECHO}"
@@ -183,9 +121,9 @@ function main() {
   run_wrapper "${xdg}" "${tmp_root}/home" diff
   config="${xdg}/${CONFIG_REL}"
   if ((status != EXIT_OK)) && [[ "${err}" == *"${config}"* ]] && [[ "${out}${err}" != *"${MARKER}"* ]]; then
-    report 'absent config refuses and names the file' 0 ''
+    suite::report 'absent config refuses and names the file' 'true' ''
   else
-    report 'absent config refuses and names the file' 1 "status=${status} out=${out} err=${err}"
+    suite::report 'absent config refuses and names the file' 'false' "status=${status} out=${out} err=${err}"
   fi
 
   # 2. present config: exact argv
@@ -194,9 +132,9 @@ function main() {
   config="${xdg}/${CONFIG_REL}"
   run_wrapper "${xdg}" "${tmp_root}/home" diff
   if ((status == EXIT_OK)) && [[ "${out}" == "${MARKER} --config ${config} diff" ]]; then
-    report 'present config runs chezmoi --config <file> diff' 0 ''
+    suite::report 'present config runs chezmoi --config <file> diff' 'true' ''
   else
-    report 'present config runs chezmoi --config <file> diff' 1 "status=${status} out=${out}"
+    suite::report 'present config runs chezmoi --config <file> diff' 'false' "status=${status} out=${out}"
   fi
 
   # 3. arguments pass through unchanged
@@ -208,28 +146,28 @@ function main() {
     run_wrapper "${xdg}" "${tmp_root}/home" edit 'a b' --flag
     write_stub "${STUB_ECHO}"
     if [[ "${out}" == "${want_argc}" ]]; then
-      report 'arguments with spaces pass through unchanged' 0 ''
+      suite::report 'arguments with spaces pass through unchanged' 'true' ''
     else
-      report 'arguments with spaces pass through unchanged' 1 "argc=${out}, want ${want_argc}"
+      suite::report 'arguments with spaces pass through unchanged' 'false' "argc=${out}, want ${want_argc}"
     fi
   else
-    report 'arguments with spaces pass through unchanged' 1 "out=${out}"
+    suite::report 'arguments with spaces pass through unchanged' 'false' "out=${out}"
   fi
 
   # 3b. no arguments: only --config <file>
   run_wrapper "${xdg}" "${tmp_root}/home"
   if ((status == EXIT_OK)) && [[ "${out}" == "${MARKER} --config ${config}" ]]; then
-    report 'zero arguments pass only --config <file>' 0 ''
+    suite::report 'zero arguments pass only --config <file>' 'true' ''
   else
-    report 'zero arguments pass only --config <file>' 1 "status=${status} out=${out}"
+    suite::report 'zero arguments pass only --config <file>' 'false' "status=${status} out=${out}"
   fi
 
   # 4. non-zero status propagates
   STUB_EXIT="${stub_status}" run_wrapper "${xdg}" "${tmp_root}/home" verify
   if ((status == stub_status)); then
-    report 'chezmoi exit status propagates' 0 ''
+    suite::report 'chezmoi exit status propagates' 'true' ''
   else
-    report 'chezmoi exit status propagates' 1 "status=${status}, want ${stub_status}"
+    suite::report 'chezmoi exit status propagates' 'false' "status=${status}, want ${stub_status}"
   fi
 
   # 5. XDG_CONFIG_HOME unset: falls back to $HOME/.config
@@ -237,17 +175,17 @@ function main() {
   make_config "${home}/.config"
   run_wrapper "${XDG_UNSET}" "${home}" diff
   if ((status == EXIT_OK)) && [[ "${out}" == "${MARKER} --config ${home}/.config/${CONFIG_REL} diff" ]]; then
-    report 'unset XDG_CONFIG_HOME falls back to HOME/.config' 0 ''
+    suite::report 'unset XDG_CONFIG_HOME falls back to HOME/.config' 'true' ''
   else
-    report 'unset XDG_CONFIG_HOME falls back to HOME/.config' 1 "status=${status} out=${out} err=${err}"
+    suite::report 'unset XDG_CONFIG_HOME falls back to HOME/.config' 'false' "status=${status} out=${out} err=${err}"
   fi
 
   # 6. XDG_CONFIG_HOME set but empty: also falls back to $HOME/.config
   run_wrapper '' "${home}" diff
   if ((status == EXIT_OK)) && [[ "${out}" == "${MARKER} --config ${home}/.config/${CONFIG_REL} diff" ]]; then
-    report 'empty XDG_CONFIG_HOME falls back to HOME/.config' 0 ''
+    suite::report 'empty XDG_CONFIG_HOME falls back to HOME/.config' 'true' ''
   else
-    report 'empty XDG_CONFIG_HOME falls back to HOME/.config' 1 "status=${status} out=${out} err=${err}"
+    suite::report 'empty XDG_CONFIG_HOME falls back to HOME/.config' 'false' "status=${status} out=${out} err=${err}"
   fi
 
   printf '%d passed, %d failed\n' "${passed}" "${failed}"

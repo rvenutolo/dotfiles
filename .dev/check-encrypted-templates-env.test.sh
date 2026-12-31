@@ -23,6 +23,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 1
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 1
 readonly CHECKER="${SCRIPT_DIR}/check-encrypted-templates-env.sh"
 # Stands in for private plaintext on the offending line; must never reach the
 # output.
@@ -39,76 +43,10 @@ readonly FX_NESTED='encrypted_nested.tmpl.age'
 readonly FX_UNTERMINATED='encrypted_unterminated.tmpl'
 readonly FX_GARBAGE='encrypted_garbage.tmpl'
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 out=''
 status=0
 # Directory run_checker puts first on the checker's PATH; empty for none.
 extra_path=''
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 verdict 0 for pass, anything else for fail
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r verdict="$2"
-  local -r detail="$3"
-  if [[ "${verdict}" == '0' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Encrypt stdin to a fixture file with the scratch identity.
 # @arg $1 name fixture file name, relative to the fixture dir
@@ -137,25 +75,6 @@ function run_checker() {
   out="$(< "${tmp_root}/out")"
 }
 
-# @description Count the error lines in checker output: ERR-trap lines and
-# ERROR log lines.
-# @arg $1 checker output
-# @stdout the count
-function count_error_lines() {
-  local -r output="$1"
-  local line
-  local -i count=0
-  while IFS= read -r line; do
-    case "${line}" in
-      'error: line '* | *'] ERROR '*)
-        count+=1
-        ;;
-      *) ;;
-    esac
-  done <<< "${output}"
-  printf '%d\n' "${count}"
-}
-
 # @description Assert the last run's status and that its output contains a
 # string and never the plaintext marker. A run that could not check must print
 # exactly one error line.
@@ -168,20 +87,20 @@ function expect() {
   local -r needle="$3"
   local -i error_lines=1
   if ((want == EXIT_CANNOT_RUN)); then
-    error_lines="$(count_error_lines "${out}")"
+    error_lines="$(suite::count_error_lines "${out}")"
   fi
   if ((status == want && error_lines == 1)) && [[ "${out}" == *"${needle}"* ]] \
     && [[ "${out}" != *"${PLAINTEXT_MARKER}"* ]]; then
-    report "${name}" 0 ''
+    suite::report "${name}" 'true' ''
   else
-    report "${name}" 1 "status=${status} want=${want} error_lines=${error_lines} out=${out}"
+    suite::report "${name}" 'false' "status=${status} want=${want} error_lines=${error_lines} out=${out}"
   fi
 }
 
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   tmp_root="$(mktemp --directory)"
   mkdir --parents -- "${tmp_root}/xdg/chezmoi" "${tmp_root}/fx"
   chezmoi age-keygen --output "${tmp_root}/key.txt" 2> /dev/null
@@ -189,7 +108,7 @@ function main() {
   recipient="$(sed --quiet 's/^# public key: //p' "${tmp_root}/key.txt")"
   readonly recipient
   if [[ -z "${recipient}" ]]; then
-    log_err 'chezmoi age-keygen wrote no public key line'
+    log::err 'chezmoi age-keygen wrote no public key line'
     exit 1
   fi
   printf 'encryption = "age"\n[age]\n  identity = "%s"\n  recipient = "%s"\n' \

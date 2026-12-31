@@ -29,6 +29,8 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly EXIT_LINT_FAILED=1
@@ -43,43 +45,6 @@ tmp_dir=''
 first_line=''
 declare -i failures=0
 declare -i linted=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
 
 # @description Remove the temp directory, if one was made.
 # @noargs
@@ -109,7 +74,7 @@ function is_shell_shebang() {
 function read_first_line() {
   local -r file="$1"
   first_line="$(head --lines=1 -- "${file}" | tr --delete '\000')" || {
-    log_err "cannot read ${file}"
+    log::err "cannot read ${file}"
     exit "${EXIT_CANNOT_RUN}"
   }
 }
@@ -132,7 +97,7 @@ function lint_content() {
   fi
   linted+=1
   if ((failed != 0)); then
-    log_err "lint failed: ${name}"
+    log::err "lint failed: ${name}"
     failures+=1
   fi
 }
@@ -156,19 +121,19 @@ function consider() {
         0) ;;
         1) return ;;
         *)
-          log_err "cannot read ${file}"
+          log::err "cannot read ${file}"
           exit "${EXIT_CANNOT_RUN}"
           ;;
       esac
       if [[ "${CI:-}" == 'true' ]] && grep --quiet --perl-regexp "${DECRYPT_CALL}" -- "${file}"; then
-        log_warn "skipped ${file}: CI has no age identity to render it"
+        log::warn "skipped ${file}: CI has no age identity to render it"
         return
       fi
       # chezmoi's stderr is shown only on failure: a successful decrypting
       # render prints age's advisory warning, which is noise here.
       chezmoi execute-template --source "${REPO_ROOT}" < "${file}" > "${rendered}" 2> "${render_err}" || {
         cat -- "${render_err}" >&2
-        log_err "cannot render ${file}"
+        log::err "cannot render ${file}"
         exit "${EXIT_CANNOT_RUN}"
       }
       read_first_line "${rendered}"
@@ -198,7 +163,7 @@ function main() {
   else
     cd -- "${REPO_ROOT}"
     git ls-files -z > "${tmp_dir}/files" || {
-      log_err 'git ls-files failed'
+      log::err 'git ls-files failed'
       exit "${EXIT_CANNOT_RUN}"
     }
     mapfile -d '' -t files < "${tmp_dir}/files"
@@ -207,7 +172,7 @@ function main() {
     consider "${file}"
   done
   if (($# == 0 && linted == 0)); then
-    log_err 'no tracked shell file found'
+    log::err 'no tracked shell file found'
     exit "${EXIT_CANNOT_RUN}"
   fi
   if ((failures != 0)); then

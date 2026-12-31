@@ -28,6 +28,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly TEMPLATE="${REPO_ROOT}/exact_dot_etc/executable_network-manager-aws-vpn-dns-fix.tmpl"
@@ -50,9 +54,6 @@ readonly SEARCH_DOMAIN='search.example.test'
 readonly HEADER="Link 5 (${INTERFACE}):"
 readonly MAX_ATTEMPTS=50
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 declare -i case_count=0
 status=0
 err=''
@@ -61,69 +62,6 @@ reads=0
 tmp_left=''
 # How many of the stub resolvectl's first domain reads fail.
 stub_failed_reads=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 ok "true" when the case passed
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r ok="$2"
-  local -r detail="$3"
-  if [[ "${ok}" == 'true' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Write a stub command whose body is read from stdin.
 # @arg $1 dir directory to write it in
@@ -151,7 +89,7 @@ function render() {
   readonly template_text
   printf '%s\n' "${template_text//"${DOMAINS_SOURCE}"/"\"${domains}\""}" > "${out}.tmpl"
   if ! chezmoi execute-template --source "${REPO_ROOT}" < "${out}.tmpl" > "${out}"; then
-    log_err "cannot render ${TEMPLATE}"
+    log::err "cannot render ${TEMPLATE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
 }
@@ -214,23 +152,23 @@ function rewrite_writes() {
 # @noargs
 function main() {
   if ! command -v 'chezmoi' > /dev/null 2>&1; then
-    log_err 'chezmoi not found'
+    log::err 'chezmoi not found'
     exit "${EXIT_CANNOT_RUN}"
   fi
   if ! grep --quiet --fixed-strings -- "${DOMAINS_SOURCE}" "${TEMPLATE}"; then
-    log_err "domain source not found in ${TEMPLATE}: ${DOMAINS_SOURCE}"
+    log::err "domain source not found in ${TEMPLATE}: ${DOMAINS_SOURCE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
-    log_err 'cannot create a temp directory'
+    log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
   mkdir --parents -- "${tmp_root}/bin" "${tmp_root}/tools" "${tmp_root}/common"
   local tool tool_path
   for tool in "${REAL_TOOLS[@]}"; do
     if ! tool_path="$(command -v "${tool}")"; then
-      log_err "${tool} not found"
+      log::err "${tool} not found"
       exit "${EXIT_CANNOT_RUN}"
     fi
     ln --symbolic -- "${tool_path}" "${tmp_root}/tools/${tool}"
@@ -264,50 +202,50 @@ STUB
   readonly expected
 
   run_script "${script}" 'true' 'eth0' 'up' -- "${pushed}"
-  report 'other interface: exits 0 without touching DNS' \
+  suite::report 'other interface: exits 0 without touching DNS' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "${reads}" -eq 0 && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'down' -- "${pushed}"
-  report 'down action: exits 0 without touching DNS' \
+  suite::report 'down action: exits 0 without touching DNS' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "${reads}" -eq 0 && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   run_script "${script}" 'false' "${INTERFACE}" 'up' -- "${pushed}"
-  report 'resolvectl missing: exits 1 naming it' \
+  suite::report 'resolvectl missing: exits 1 naming it' \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'resolvectl not found'* ]] && printf '%s' 'true')" \
     "status=${status} err=${err}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
-  report 'catch-all pushed: replaced by the work domains, search domain kept' \
+  suite::report 'catch-all pushed: replaced by the work domains, search domain kept' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
     "status=${status} writes=${writes} err=${err}"
-  report 'catch-all pushed: no temp files left' "$([[ -z "${tmp_left}" ]] && printf '%s' 'true')" \
+  suite::report 'catch-all pushed: no temp files left' "$([[ -z "${tmp_left}" ]] && printf '%s' 'true')" \
     "temp entry left: ${tmp_left}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'vpn-up' -- "${pushed}"
-  report 'vpn-up action: rewritten' \
+  suite::report 'vpn-up action: rewritten' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
     "status=${status} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- \
     "${HEADER} ${SEARCH_DOMAIN}"$'\n'"             ${CATCH_ALL} ${DOMAIN_B}"
-  report 'wrapped listing: every domain read, a pushed work domain not doubled' \
+  suite::report 'wrapped listing: every domain read, a pushed work domain not doubled' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
     "status=${status} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${HEADER} ${SEARCH_DOMAIN} ${DOMAIN_A} ${DOMAIN_B}"
-  report 'already rewritten: exits 0 without writing' \
+  suite::report 'already rewritten: exits 0 without writing' \
     "$([[ "${status}" -eq "${EXIT_OK}" && -z "${err}" && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${HEADER}" "${HEADER} ${SEARCH_DOMAIN}" "${pushed}"
-  report 'catch-all arrives late: waits for it, then rewrites' \
+  suite::report 'catch-all arrives late: waits for it, then rewrites' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${reads}" -eq 3 && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${HEADER} ${SEARCH_DOMAIN}"
-  report "catch-all never arrives: ${MAX_ATTEMPTS} reads, warns, exits 0 without writing" \
+  suite::report "catch-all never arrives: ${MAX_ATTEMPTS} reads, warns, exits 0 without writing" \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${reads}" -eq "${MAX_ATTEMPTS}" && -z "${writes}"
       && "${err}" == *"${INTERFACE} never received ${CATCH_ALL}"* && "${err}" != *$'\n'* ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
@@ -315,14 +253,14 @@ STUB
   # A failed read prints a catch-all listing too, so using it would rewrite.
   stub_failed_reads=1
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
-  report 'resolvectl read fails once: retried, then rewritten' \
+  suite::report 'resolvectl read fails once: retried, then rewritten' \
     "$([[ "${status}" -eq "${EXIT_OK}" && "${reads}" -eq 2 && "${writes}" == "${expected}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   stub_failed_reads="${MAX_ATTEMPTS}"
   run_script "${script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
   stub_failed_reads=0
-  report "resolvectl read keeps failing: ${MAX_ATTEMPTS} reads, exit 1, one ERROR line naming resolvectl" \
+  suite::report "resolvectl read keeps failing: ${MAX_ATTEMPTS} reads, exit 1, one ERROR line naming resolvectl" \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${reads}" -eq "${MAX_ATTEMPTS}" && -z "${writes}"
       && "${err}" == *"ERROR resolvectl domain ${INTERFACE} failed"*'stub read failure'*
       && "${err}" != *$'\n'* ]] && printf '%s' 'true')" \
@@ -331,18 +269,18 @@ STUB
   local -r empty_script="${tmp_root}/empty-script.sh"
   render '\n  \n' "${empty_script}"
   run_script "${empty_script}" 'true' "${INTERFACE}" 'up' -- "${pushed}"
-  report 'no work domains rendered: exits 1 with one ERROR line, DNS untouched' \
+  suite::report 'no work domains rendered: exits 1 with one ERROR line, DNS untouched' \
     "$([[ "${status}" -eq "${EXIT_FAILED}" && "${err}" == *'ERROR '*'no work routing domains'*
       && "${err}" != *$'\n'* && "${reads}" -eq 0 && -z "${writes}" ]] && printf '%s' 'true')" \
     "status=${status} reads=${reads} writes=${writes} err=${err}"
 
   run_script "${script}" 'true' -- "${pushed}"
-  report "no arguments: exit ${EXIT_USAGE} with one usage line naming the script" \
+  suite::report "no arguments: exit ${EXIT_USAGE} with one usage line naming the script" \
     "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *"ERROR usage: ${script##*/} <interface> <action>"*
       && "${err}" != *$'\n'*
       && "${reads}" -eq 0 ]] && printf '%s' 'true')" "status=${status} reads=${reads} err=${err}"
   run_script "${script}" 'true' "${INTERFACE}" -- "${pushed}"
-  report "interface only: exit ${EXIT_USAGE} with one usage line" \
+  suite::report "interface only: exit ${EXIT_USAGE} with one usage line" \
     "$([[ "${status}" -eq "${EXIT_USAGE}" && "${err}" == *'ERROR usage: '* && "${err}" != *$'\n'*
       && "${reads}" -eq 0 ]] && printf '%s' 'true')" "status=${status} reads=${reads} err=${err}"
 

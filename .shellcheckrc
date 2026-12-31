@@ -1,0 +1,3 @@
+# Follow `source` directives, so the names a script takes from a library it
+# sources are checked.
+external-sources=true

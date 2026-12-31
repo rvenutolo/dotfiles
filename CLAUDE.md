@@ -519,6 +519,22 @@ shortcut). It skips chezmoi `symlink_` sources, and under `CI=true` it skips,
 with a warning, templates that call the `decrypt` template function. It exits 2
 when git fails, a file cannot be read or rendered, or no shell file is found.
 
+### Shared libraries in `.dev/`
+
+- `.dev/log.bash` holds the logging functions (`log::info`, `log::warn`,
+  `log::err`) for every script there. A checker that cannot load it exits 2,
+  its "could not run" status.
+- `.dev/suite.bash` holds what the `*.test.sh` suites share: `tmp_root`, the
+  `passed` / `failed` counts, `suite::report`, `suite::cleanup`, and
+  `suite::count_error_lines`.
+- A script sources them from its own directory, so a suite that copies a
+  checker into a scratch repository copies `log.bash` beside it.
+- Scripts that run on a host (`.chezmoiscripts/`, `exact_dot_etc/`,
+  `dot_local/bin/`) carry their own logging functions, because they run without
+  this directory.
+- `.shellcheckrc` turns on `external-sources`, so shellcheck follows each
+  `source` line into its library.
+
 ### Sourced bash files are partially exempt
 
 `dot_config/exact_bash/*.bash` are sourced into the shell (`~/.bashrc` → `.config/bash/bashrc.bash`), not executed. Per the rules file's scope section they are exempt from the execution-shaped rules — `set -Eeuo pipefail`, `IFS=$'\n\t'`, the `ERR` trap, `main "$@"`, the file-layout rule, and the executable bit. Applying those would break the interactive shell: `set -e` closes the terminal on any non-zero command, and `IFS` alters word splitting session-wide.
@@ -550,7 +566,8 @@ than by the repo they come from:
   whenever a text file changes (see Scripts above); it takes no file names, so
   finding no shell file fails the hook. `check-shebang-scripts-are-executable`
   requires the executable bit on every file with a shebang, except the sourced
-  files under `dot_config/exact_bash/` and `dot_config/*.sh` and all `*.tmpl`.
+  files under `dot_config/exact_bash/`, `dot_config/*.sh`, and `.dev/*.bash`, and
+  all `*.tmpl`.
   `no-executable-templates` rejects the executable bit on any `*.tmpl`.
 - **Secrets and hygiene** — `gitleaks`, `end-of-file-fixer`,
   `trailing-whitespace`, `check-added-large-files`, `check-yaml`.
@@ -581,7 +598,8 @@ than by the repo they come from:
   `.dev/check-pin-digest-provenance.test.sh`, `check-paths-test` runs
   `.dev/check-paths.test.sh`, `lint-bash-test` runs `.dev/lint-bash.test.sh`,
   `check-renovate-digests-test` runs `.dev/check-renovate-digests.test.sh`,
-  `check-commit-message-length-test` runs
+  `shared-libraries-test` runs `.dev/shared-libraries.test.sh`, the suite for
+  the libraries in `.dev/`, `check-commit-message-length-test` runs
   `.dev/check-commit-message-length.test.sh`,
   and `xdg-defaults-self-test`,
   `pre-commit-hooks-self-test`, `claude-config-apply-self-test`, and

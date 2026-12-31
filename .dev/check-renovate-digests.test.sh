@@ -22,7 +22,13 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 1
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 1
 readonly CHECKER="${SCRIPT_DIR}/check-renovate-digests.sh"
+# The library the checker sources from beside itself.
+readonly LOG_LIB="${SCRIPT_DIR}/log.bash"
 # Where each fixture tree holds its copy of the checker and its externals file.
 readonly CHECKER_REL='.dev/check-renovate-digests.sh'
 readonly EXTERNALS_NAME='.chezmoiexternal.toml.tmpl'
@@ -39,74 +45,8 @@ readonly URL_A="url = 'https://raw.githubusercontent.com/owner/a/${SHA_A}/file'"
 readonly URL_B="url = 'https://raw.githubusercontent.com/owner/b/${SHA_B}/file'"
 readonly URL_UNPINNED="url = 'https://raw.githubusercontent.com/owner/a/main/file'"
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 err=''
 status=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
-
-# @description Record one case result and print its line.
-# @arg $1 name case name
-# @arg $2 verdict 0 for pass, anything else for fail
-# @arg $3 detail context printed on failure
-function report() {
-  local -r name="$1"
-  local -r verdict="$2"
-  local -r detail="$3"
-  if [[ "${verdict}" == '0' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n' "${name}"
-    printf '     %s\n' "${detail}"
-  fi
-}
 
 # @description Create a fixture tree holding a copy of the checker.
 # @arg $1 dir fixture tree root
@@ -114,6 +54,7 @@ function make_tree() {
   local -r dir="$1"
   mkdir --parents -- "${dir}/${CHECKER_REL%/*}"
   cp -- "${CHECKER}" "${dir}/${CHECKER_REL}"
+  cp -- "${LOG_LIB}" "${dir}/${CHECKER_REL%/*}/"
 }
 
 # @description Write a fixture tree whose externals file holds the given lines,
@@ -139,25 +80,6 @@ function run_checker() {
   err="$(< "${tmp_root}/stderr")"
 }
 
-# @description Count the error lines in checker output: ERR-trap lines and
-# ERROR log lines.
-# @arg $1 checker output
-# @stdout the count
-function count_error_lines() {
-  local -r output="$1"
-  local line
-  local -i count=0
-  while IFS= read -r line; do
-    case "${line}" in
-      'error: line '* | *'] ERROR '*)
-        count+=1
-        ;;
-      *) ;;
-    esac
-  done <<< "${output}"
-  printf '%d\n' "${count}"
-}
-
 # @description Assert the last run's status and that its stderr contains a
 # string and, optionally, not another. A run that could not check must print
 # exactly one error line.
@@ -172,20 +94,20 @@ function expect() {
   local -r unwanted="${4:-}"
   local -i error_lines=1
   if ((want == EXIT_CANNOT_RUN)); then
-    error_lines="$(count_error_lines "${err}")"
+    error_lines="$(suite::count_error_lines "${err}")"
   fi
   if ((status == want && error_lines == 1)) && [[ "${err}" == *"${needle}"* ]] \
     && [[ -z "${unwanted}" || "${err}" != *"${unwanted}"* ]]; then
-    report "${name}" 0 ''
+    suite::report "${name}" 'true' ''
   else
-    report "${name}" 1 "status=${status} want=${want} error_lines=${error_lines} err=${err}"
+    suite::report "${name}" 'false' "status=${status} want=${want} error_lines=${error_lines} err=${err}"
   fi
 }
 
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   tmp_root="$(mktemp --directory)"
   local tree
 

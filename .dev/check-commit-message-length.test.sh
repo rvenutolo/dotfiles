@@ -23,6 +23,10 @@ SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
 readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
+# shellcheck source-path=SCRIPTDIR source=log.bash
+source "${SCRIPT_DIR}/log.bash" || exit 2
+# shellcheck source-path=SCRIPTDIR source=suite.bash
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
 readonly REPO_ROOT
 readonly CHECKER="${SCRIPT_DIR}/check-commit-message-length.sh"
@@ -35,56 +39,8 @@ readonly EXIT_CANNOT_RUN=2
 readonly BODY_MARKER='MESSAGE_TEXT_MUST_NOT_LEAK'
 readonly TOO_LONG="has $((LIMIT + 1)) lines; the limit is ${LIMIT}"
 
-tmp_root=''
-declare -i passed=0
-declare -i failed=0
 out=''
 status=0
-
-# @description Write one timestamped, levelled line to stderr.
-# @arg $1 level
-# @arg $2 message
-# @stderr the line
-function log() {
-  local -r level="$1"
-  local -r message="$2"
-  local timestamp
-  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-  readonly timestamp
-  printf '[%s] %-5s %s\n' "${timestamp}" "${level}" "${message}" >&2
-}
-
-# @description Log at INFO level.
-# @arg $1 message
-# @stderr the line
-function log_info() {
-  local -r message="$1"
-  log 'INFO' "${message}"
-}
-
-# @description Log at WARN level.
-# @arg $1 message
-# @stderr the line
-function log_warn() {
-  local -r message="$1"
-  log 'WARN' "${message}"
-}
-
-# @description Log at ERROR level.
-# @arg $1 message
-# @stderr the line
-function log_err() {
-  local -r message="$1"
-  log 'ERROR' "${message}"
-}
-
-# @description Remove the suite's temp root, if one was made.
-# @noargs
-function cleanup() {
-  if [[ -n "${tmp_root}" ]]; then
-    rm --recursive --force -- "${tmp_root}"
-  fi
-}
 
 # @description Print a message of the given number of lines.
 # @arg $1 lines total line count, at least 3
@@ -144,19 +100,13 @@ function expect() {
   local -r name="$1"
   local -r want_status="$2"
   local -r want="$3"
-  local verdict='pass'
+  local ok='true'
   if ((status != want_status)) || [[ "${out}" == *"${BODY_MARKER}"* ]]; then
-    verdict='fail'
+    ok='false'
   elif [[ -z "${want}" && -n "${out}" ]] || [[ "${out}" != *"${want}"* ]]; then
-    verdict='fail'
+    ok='false'
   fi
-  if [[ "${verdict}" == 'pass' ]]; then
-    passed+=1
-    printf 'ok   %s\n' "${name}"
-  else
-    failed+=1
-    printf 'FAIL %s\n     status=%s want=%s out=%s\n' "${name}" "${status}" "${want_status}" "${out}"
-  fi
+  suite::report "${name}" "${ok}" "status=${status} want=${want_status} out=${out}"
 }
 
 # @description Cases for --file.
@@ -243,13 +193,13 @@ function hook_cases() {
   local -r file="${tmp_root}/message"
   local -r repo="${tmp_root}/hooked"
   if ! command -v 'pre-commit' > /dev/null 2>&1; then
-    log_err 'pre-commit not found'
+    log::err 'pre-commit not found'
     exit "${EXIT_CANNOT_RUN}"
   fi
   fixture_git "${tmp_root}" init --quiet -- "${repo}"
   mkdir -- "${repo}/.dev"
   cp -- "${REPO_ROOT}/.pre-commit-config.yaml" "${repo}/"
-  cp -- "${CHECKER}" "${repo}/.dev/"
+  cp -- "${CHECKER}" "${SCRIPT_DIR}/log.bash" "${repo}/.dev/"
   fixture_git "${repo}" add -- .pre-commit-config.yaml .dev
 
   make_message 3 > "${file}"
@@ -272,9 +222,9 @@ function hook_cases() {
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
-  trap cleanup EXIT
+  trap suite::cleanup EXIT
   if ! tmp_root="$(mktemp --directory)"; then
-    log_err 'cannot create a temp directory'
+    log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
   # A git hook exports these; inherited, they would aim the fixtures' git
