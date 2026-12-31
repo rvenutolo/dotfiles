@@ -102,14 +102,11 @@ readonly XDG_SETTINGS_TIMEOUT_SECS=30
 # timeout(1)'s exit status when it kills the command.
 readonly TIMEOUT_EXIT_STATUS=124
 
-# XDG application search paths.
-readonly XDG_APP_DIRS=(
-  "${HOME}/.local/share/applications"
-  "${HOME}/.local/share/flatpak/exports/share/applications"
-  '/var/lib/flatpak/exports/share/applications'
-  '/usr/share/applications'
-  "${HOME}/.nix-profile/share/applications"
-)
+# The XDG Base Directory spec's value for an unset XDG_DATA_DIRS.
+readonly DEFAULT_DATA_DIRS='/usr/local/share:/usr/share'
+
+# Directories searched for .desktop files, filled by set_app_dirs.
+app_dirs=()
 
 # Temp directory for command output, removed by the EXIT trap.
 tmp_dir=''
@@ -259,13 +256,34 @@ function desktop_for_bin() {
   esac
 }
 
-# @description Check whether a .desktop file exists in any XDG application dir.
+# @description Fill app_dirs with the applications directory of every XDG data
+# directory. DEFAULT_DATA_DIRS is always included: profile.sh prepends to
+# XDG_DATA_DIRS, so where the session leaves it unset the result can lack the
+# system directories.
+# @arg $1 data_home The user data directory (XDG_DATA_HOME).
+# @arg $2 data_dirs Colon-separated data directories (XDG_DATA_DIRS).
+# @set app_dirs The directories to search.
+function set_app_dirs() {
+  local -r data_home="$1"
+  local -r data_dirs="$2"
+  local -a parts
+  local dir
+  IFS=':' read -r -a parts <<< "${data_home}:${data_dirs}:${DEFAULT_DATA_DIRS}"
+  app_dirs=()
+  for dir in "${parts[@]}"; do
+    if [[ -n "${dir}" ]]; then
+      app_dirs+=("${dir}/applications")
+    fi
+  done
+}
+
+# @description Check whether a .desktop file exists in any directory in app_dirs.
 # @arg $1 desktop Desktop file id (basename, e.g. dev.zed.Zed.desktop).
 # @exitcode 0 if found, 1 if not.
 function desktop_exists() {
   local -r desktop="$1"
   local dir
-  for dir in "${XDG_APP_DIRS[@]}"; do
+  for dir in "${app_dirs[@]}"; do
     [[ -f "${dir}/${desktop}" ]] && return 0
   done
   return 1
@@ -449,7 +467,7 @@ function run_script() {
   local -r script="$2"
   shift 2
   # PATH puts the xdg-mime and xdg-settings stubs ahead of the real ones.
-  env --unset=XDG_DATA_DIRS HOME="${dir}/home" XDG_CONFIG_HOME="${dir}/home/.config" \
+  env --unset=XDG_DATA_DIRS --unset=XDG_DATA_HOME HOME="${dir}/home" XDG_CONFIG_HOME="${dir}/home/.config" \
     STUB_CALLS="${dir}/calls" PATH="${dir}/bin:${PATH}" bash -- "${script}" "$@"
 }
 
@@ -464,6 +482,37 @@ function scan_stale_handlers_in() {
     XDG_CONFIG_HOME="${dir}/config"
     scan_stale_handlers
   )
+}
+
+# @description Print the directories set_app_dirs builds, one per line.
+# @arg $1 data_home The user data directory.
+# @arg $2 data_dirs Colon-separated data directories.
+# @stdout One directory per line.
+function print_app_dirs() {
+  local -r data_home="$1"
+  local -r data_dirs="$2"
+  local -a app_dirs=()
+  set_app_dirs "${data_home}" "${data_dirs}"
+  printf '%s\n' "${app_dirs[@]}"
+}
+
+# @description Report whether desktop_exists finds an id in the given data
+# directories.
+# @arg $1 data_home The user data directory.
+# @arg $2 data_dirs Colon-separated data directories.
+# @arg $3 desktop Desktop file id.
+# @stdout "found" or "missing".
+function desktop_exists_in() {
+  local -r data_home="$1"
+  local -r data_dirs="$2"
+  local -r desktop="$3"
+  local -a app_dirs=()
+  set_app_dirs "${data_home}" "${data_dirs}"
+  if desktop_exists "${desktop}"; then
+    printf 'found\n'
+  else
+    printf 'missing\n'
+  fi
 }
 
 # @description Run a command with tmp_dir pointed elsewhere.
@@ -609,6 +658,34 @@ debian-xterm.desktop' \
   assert_stdout 'file manager: nautilus' \
     'org.gnome.Nautilus.desktop' \
     desktop_for_bin 'nautilus' || failures=$((failures + 1))
+
+  # set_app_dirs and desktop_exists, against fixture data directories.
+  local -r data_root="${tmp_dir}/data-dirs"
+  mkdir --parents -- "${data_root}/user/applications" "${data_root}/system/applications"
+  : > "${data_root}/user/applications/user.desktop"
+  : > "${data_root}/system/applications/system.desktop"
+  assert_stdout 'app dirs: data home, then XDG_DATA_DIRS, then the spec defaults' \
+    '/h/applications
+/a/applications
+/b/applications
+/usr/local/share/applications
+/usr/share/applications' \
+    print_app_dirs '/h' '/a::/b:' || failures=$((failures + 1))
+  assert_stdout 'app dirs: an empty XDG_DATA_DIRS leaves the data home and the spec defaults' \
+    '/h/applications
+/usr/local/share/applications
+/usr/share/applications' \
+    print_app_dirs '/h' '' || failures=$((failures + 1))
+  local found_id found_expect
+  for found_id in 'user.desktop' 'system.desktop' 'absent.desktop'; do
+    found_expect='found'
+    if [[ "${found_id}" == 'absent.desktop' ]]; then
+      found_expect='missing'
+    fi
+    assert_stdout "desktop_exists: ${found_id} is ${found_expect}" \
+      "${found_expect}" \
+      desktop_exists_in "${data_root}/user" "${data_root}/system" "${found_id}" || failures=$((failures + 1))
+  done
 
   # resolve_desktop picks the first candidate that exists.
   # shellcheck disable=SC2329 # invoked indirectly via resolve_desktop, not by name
@@ -879,6 +956,22 @@ PROFILE
   printf '%s\n' 'false' >> "${e2e_dir}/failing/home/.config/profile.sh"
   expect_browser_applied 'failing command in profile.sh does not abort' "${e2e_dir}/failing" "${script}" \
     || failures=$((failures + 1))
+  make_stub_home "${e2e_dir}/data-dirs"
+  # The id exists only in a directory that profile.sh adds to XDG_DATA_DIRS.
+  local -r data_dirs_id='self-test.only.Browser'
+  mkdir --parents -- "${e2e_dir}/data-dirs/extra/applications"
+  : > "${e2e_dir}/data-dirs/extra/applications/${data_dirs_id}.desktop"
+  printf '%s\n' "BROWSER='flatpak run ${data_dirs_id}'" "XDG_DATA_DIRS='${e2e_dir}/data-dirs/extra'" \
+    >> "${e2e_dir}/data-dirs/home/.config/profile.sh"
+  e2e_rc=0
+  run_script "${e2e_dir}/data-dirs" "${script}" > /dev/null 2>&1 || e2e_rc=$?
+  if ((e2e_rc == 0)) && grep --quiet --fixed-strings \
+    -- "xdg-mime default ${data_dirs_id}.desktop " "${e2e_dir}/data-dirs/calls"; then
+    printf 'ok   an app found only through XDG_DATA_DIRS is applied\n'
+  else
+    printf 'FAIL an app found only through XDG_DATA_DIRS is applied\n  exit: %s\n' "${e2e_rc}"
+    failures=$((failures + 1))
+  fi
   make_stub_home "${e2e_dir}/no-tmp"
   e2e_rc=0
   TMPDIR="${missing_dir}" run_script "${e2e_dir}/no-tmp" "${script}" > /dev/null 2> "${e2e_dir}/no-tmp/stderr" \
@@ -956,6 +1049,10 @@ function main() {
     XDG_DATA_DIRS="$(strip_appimage_dirs "${XDG_DATA_DIRS}")"
     export XDG_DATA_DIRS
   fi
+  local data_dirs
+  data_dirs="$(read_var 'XDG_DATA_DIRS')"
+  readonly data_dirs
+  set_app_dirs "${XDG_DATA_HOME:-${HOME}/.local/share}" "${data_dirs}"
 
   local browser_desktop
   browser_desktop="$(apply_defaults 'browser' 'BROWSER' "${BROWSER_HANDLERS[@]}")"
