@@ -527,8 +527,8 @@ excepted (`just fmt` is the shortcut).
 - `.dev/check-devshell.sh`, run through that wrapper, fails unless the packages
   in `flake.nix` and the tools in `.dev/required-tools` account for each other,
   `PATH` holds only Nix store directories, `PYTHONPATH` is unset, and no program
-  a template looks up with `lookPath` is in the shell. It exits 1 on a violation and 2 when it cannot
-  run.
+  a template looks up with `lookPath` is in the shell. It exits 1 on a violation
+  and 2 when it cannot run.
 - To give a hook or script a new tool, add its package to `flake.nix` and the
   tool to `.dev/required-tools`. Never add a program that a template looks up
   with `lookPath`: with the shell loaded by direnv, `chezmoi apply` run inside
@@ -568,6 +568,9 @@ same way, so a commit that passes locally passes the lint job.
 - `core.hooksPath` applies to every worktree of the clone, and each worktree runs
   the hooks from its own checkout. A branch without `.githooks/` runs no hooks,
   and git says nothing about it; CI still checks its PR.
+- direnv's permission is per worktree: a new linked worktree reports
+  `.envrc is blocked` until it gets its own `direnv allow`. Its commits run every
+  hook either way.
 - Run the hooks by hand with `.dev/in-devshell.sh pre-commit run --all-files`.
   Run outside the shell, a hook takes its tool from the host or fails, and
   `check-devshell` always fails.

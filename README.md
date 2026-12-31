@@ -44,8 +44,9 @@ For diagrams of the data flow, bootstrap sequence, and state boundaries, see
 ## Development
 
 The repo's tools come from the Nix dev shell in [`flake.nix`](flake.nix), at the
-versions `flake.lock` pins. Set up each clone once, which also activates the git
-hooks in [`.githooks/`](.githooks):
+versions `flake.lock` pins, so setup needs [Nix](https://nixos.org) with flakes
+enabled. Set up each clone once, which also activates the git hooks in
+[`.githooks/`](.githooks):
 
 ```shell
 direnv allow
@@ -56,6 +57,10 @@ Without direnv:
 ```shell
 nix develop --command true
 ```
+
+Prefer direnv, with nix-direnv: it protects the shell from Nix garbage
+collection, while after a plain `nix develop` a store cleanup makes the next
+commit download the shell again, which fails offline.
 
 Run every check:
 
