@@ -246,7 +246,8 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
 
   - `enabledManagers`: `github-actions`, `nix` (which refreshes `flake.lock`),
     and `custom.regex`. Everything else in the tree is chezmoi source state, not
-    a manifest.
+    a manifest. The preset gives lock file maintenance no release age, so a
+    `flake.lock` refresh automerges on green CI without the 7-day wait.
   - The regex manager for the externals' `# renovate:` comments.
   - A 0-day release age for the externals only (below).
 
