@@ -186,8 +186,12 @@ function main() {
   mkdir --parents -- "${tmp_root}/xdg/chezmoi" "${tmp_root}/fx"
   chezmoi age-keygen --output "${tmp_root}/key.txt" 2> /dev/null
   local recipient
-  recipient="$(chezmoi age-keygen --convert "${tmp_root}/key.txt")"
+  recipient="$(sed --quiet 's/^# public key: //p' "${tmp_root}/key.txt")"
   readonly recipient
+  if [[ -z "${recipient}" ]]; then
+    log_err 'chezmoi age-keygen wrote no public key line'
+    exit 1
+  fi
   printf 'encryption = "age"\n[age]\n  identity = "%s"\n  recipient = "%s"\n' \
     "${tmp_root}/key.txt" "${recipient}" > "${tmp_root}/xdg/chezmoi/chezmoi.toml"
 
