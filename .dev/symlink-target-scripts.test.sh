@@ -139,7 +139,7 @@ function main() {
   local target
 
   new_home
-  target="$(link_target "${MICRO_LINK}")"
+  target="$(link_target "${MICRO_LINK}")" || exit "${EXIT_CANNOT_RUN}"
   render "${MICRO_TEMPLATE}" "${case_home}/micro.sh"
   run_script "${case_home}/micro.sh"
   suite::report 'micro: creates the directory the buffers link points at' \
@@ -150,7 +150,7 @@ function main() {
     "status=${status} err=${err}"
 
   new_home
-  target="$(link_target "${MICRO_LINK}")"
+  target="$(link_target "${MICRO_LINK}")" || exit "${EXIT_CANNOT_RUN}"
   render "${MICRO_TEMPLATE}" "${case_home}/micro.sh"
   run_script "${case_home}/micro.sh" "XDG_STATE_HOME=${case_home}/elsewhere"
   suite::report 'micro: creates the directory the link points at, whatever XDG_STATE_HOME says' \
@@ -158,7 +158,7 @@ function main() {
     "status=${status} target=${target} err=${err}"
 
   new_home
-  target="$(link_target "${AWS_LINK}")"
+  target="$(link_target "${AWS_LINK}")" || exit "${EXIT_CANNOT_RUN}"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh"
   suite::report "aws: creates the directory the link points at with mode ${AWS_DIR_MODE}" \
@@ -166,7 +166,7 @@ function main() {
       && printf '%s' 'true')" "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
   new_home
-  target="$(link_target "${AWS_LINK}")"
+  target="$(link_target "${AWS_LINK}")" || exit "${EXIT_CANNOT_RUN}"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"
   run_script "${case_home}/aws.sh" "PATH=${tmp_root}/no-chmod:${PATH}"
   suite::report "aws: a new directory is mode ${AWS_DIR_MODE} from creation, without chmod" \
@@ -174,7 +174,7 @@ function main() {
     "status=${status} target=${target} mode=$(dir_mode "${target}") err=${err}"
 
   new_home
-  target="$(link_target "${AWS_LINK}")"
+  target="$(link_target "${AWS_LINK}")" || exit "${EXIT_CANNOT_RUN}"
   mkdir --parents -- "$(dirname -- "${target}")"
   mkdir --mode="${LOOSE_MODE}" -- "${target}"
   render "${AWS_TEMPLATE}" "${case_home}/aws.sh"

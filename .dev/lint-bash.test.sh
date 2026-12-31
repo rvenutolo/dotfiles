@@ -9,10 +9,11 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
+# @exitcode 2 the suite could not set itself up
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
-  exit 1
+  exit 2
 fi
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -24,9 +25,9 @@ readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
 # shellcheck source-path=SCRIPTDIR source=log.bash
-source "${SCRIPT_DIR}/log.bash" || exit 1
+source "${SCRIPT_DIR}/log.bash" || exit 2
 # shellcheck source-path=SCRIPTDIR source=suite.bash
-source "${SCRIPT_DIR}/suite.bash" || exit 1
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 readonly LINTER="${SCRIPT_DIR}/lint-bash.sh"
 # The library the linter sources from beside itself.
 readonly LOG_LIB="${SCRIPT_DIR}/log.bash"
@@ -226,7 +227,10 @@ function main() {
   local -a git_env_vars
   local git_env_var
   trap suite::cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log::err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   git rev-parse --local-env-vars > "${tmp_root}/git-env-vars"
   mapfile -t git_env_vars < "${tmp_root}/git-env-vars"
   for git_env_var in "${git_env_vars[@]}"; do

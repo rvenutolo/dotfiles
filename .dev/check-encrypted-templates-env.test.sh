@@ -9,10 +9,11 @@
 # @stdout one `ok` / `FAIL` line per case, then a summary
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
+# @exitcode 2 the suite could not set itself up
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
-  exit 1
+  exit 2
 fi
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -24,9 +25,9 @@ readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
 # shellcheck source-path=SCRIPTDIR source=log.bash
-source "${SCRIPT_DIR}/log.bash" || exit 1
+source "${SCRIPT_DIR}/log.bash" || exit 2
 # shellcheck source-path=SCRIPTDIR source=suite.bash
-source "${SCRIPT_DIR}/suite.bash" || exit 1
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 readonly CHECKER="${SCRIPT_DIR}/check-encrypted-templates-env.sh"
 # Stands in for private plaintext on the offending line; must never reach the
 # output.
@@ -101,15 +102,21 @@ function expect() {
 # @noargs
 function main() {
   trap suite::cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log::err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   mkdir --parents -- "${tmp_root}/xdg/chezmoi" "${tmp_root}/fx"
-  chezmoi age-keygen --output "${tmp_root}/key.txt" 2> /dev/null
+  if ! chezmoi age-keygen --output "${tmp_root}/key.txt" 2> /dev/null; then
+    log::err 'chezmoi age-keygen failed'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   local recipient
   recipient="$(sed --quiet 's/^# public key: //p' "${tmp_root}/key.txt")"
   readonly recipient
   if [[ -z "${recipient}" ]]; then
     log::err 'chezmoi age-keygen wrote no public key line'
-    exit 1
+    exit "${EXIT_CANNOT_RUN}"
   fi
   printf 'encryption = "age"\n[age]\n  identity = "%s"\n  recipient = "%s"\n' \
     "${tmp_root}/key.txt" "${recipient}" > "${tmp_root}/xdg/chezmoi/chezmoi.toml"

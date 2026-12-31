@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 
 # @description Test suite for the libraries in this directory, log.bash and
-# suite.bash, and for every checker refusing to run without log.bash. It
-# reports its cases itself instead of through suite.bash, which is under test.
+# suite.bash, for every checker refusing to run without log.bash, and for
+# every other suite telling a failed setup from a failed case. It reports its
+# cases itself instead of through suite.bash, which is under test.
 # Runs from the shared-libraries-test pre-commit hook and by hand.
 # @noargs
 # @stdout one `ok` / `FAIL` line per case, then a summary
@@ -153,6 +154,34 @@ function missing_library_cases() {
   fi
 }
 
+# @description A suite that cannot make its temp directory exits 2, not the 1
+# that means a case failed, with one error line.
+# @noargs
+function suite_setup_cases() {
+  local suite got
+  local -i status
+  local -i suites=0
+  for suite in "${SCRIPT_DIR}"/*.test.sh; do
+    if [[ "${suite}" == "${SCRIPT_PATH}" ]]; then
+      continue
+    fi
+    suites+=1
+    status=0
+    TMPDIR="${scratch}/absent" "${suite}" > "${scratch}/out" 2> "${scratch}/err" || status=$?
+    # mktemp writes its own line first.
+    got="$(grep --invert-match '^mktemp: ' -- "${scratch}/err" || true)"
+    if [[ "${got}" =~ ^${STAMP}\ ERROR\ (.*)$ ]]; then
+      got="${BASH_REMATCH[1]}"
+    fi
+    check_equal "${suite##*/}: exits ${EXIT_CANNOT_RUN} with one error line when it cannot set up" \
+      "${EXIT_CANNOT_RUN} cannot create a temp directory" "${status} ${got}$(< "${scratch}/out")"
+  done
+  if ((suites == 0)); then
+    printf 'no other suite found in %s\n' "${SCRIPT_DIR}" >&2
+    exit "${EXIT_CANNOT_RUN}"
+  fi
+}
+
 # @description Run every case, print a summary, and exit non-zero on any failure.
 # @noargs
 function main() {
@@ -167,6 +196,7 @@ function main() {
   log_cases
   suite_cases
   missing_library_cases
+  suite_setup_cases
 
   printf '\n%d passed, %d failed\n' "${ok_count}" "${fail_count}"
   if ((fail_count != 0)); then
