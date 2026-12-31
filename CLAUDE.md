@@ -143,7 +143,9 @@ in `non-interactive.bash`.
   (code, codium, lapce) that are in no chain. Each `bin` maps to a *prioritized
   list* of candidate ids — first one that exists on the host wins — because
   AM/appman and the distro ship duplicate ids for the same binary
-  (`kitty.desktop` vs `kitty-AM.desktop`).
+  (`kitty.desktop` vs `kitty-AM.desktop`). It looks for them in
+  `$XDG_DATA_HOME`, every `$XDG_DATA_DIRS` entry that `profile.sh` yields, and
+  always `/usr/local/share` and `/usr/share`.
 
 ### Browsers and terminals
 
