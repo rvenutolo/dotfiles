@@ -230,12 +230,16 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   that way when adding an entry. `github-digest` derives a release timestamp
   from the commit date; `git-refs` reports none. Note its `depName` is the bare
   `owner/repo`, not a repo URL.
-- `.github/workflows/ci.yaml` — the lint + render CI workflow. The same
+- `.github/workflows/ci.yml` — the lint + render CI workflow. The same
   supply-chain policy applies: every `uses:` is pinned to a 40-hex commit SHA
   with the version in a trailing comment (`@<sha> # v7.0.1`), because a tag is
   mutable and can be repointed by its owner. Renovate's `github-actions`
   manager reads that comment to propose SHA bumps; the `no-unpinned-actions`
   pre-commit hook stops a floating tag from creeping back.
+
+  Every job runs `step-security/harden-runner` as its first, unconditional step,
+  with `egress-policy: block` and its own `allowed-endpoints` list, written as a
+  `>-` scalar. A new network dependency needs its host added to that job.
 
   **Renovate policy comes from the shared preset.** `.github/renovate.json5`
   extends `github>rvenutolo/renovate-config` at a release tag; what that does
@@ -762,7 +766,7 @@ the path CI actually uses. Keep those cases when refactoring.
 
 Two hooks lint the CI plumbing itself:
 
-- **actionlint** — validates `.github/workflows/*.yaml` (schema, expressions,
+- **actionlint** — validates the workflows in `.github/workflows/` (schema, expressions,
   matrix/`needs` wiring) and shellchecks the embedded `run:` scripts, which
   the `lint-bash` hook cannot reach because it lints whole shell files.
   The embedded-script pass runs **only when `shellcheck` is on `PATH`** —

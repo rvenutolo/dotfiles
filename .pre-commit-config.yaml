@@ -73,7 +73,7 @@ repos:
         exclude: '(^|/)encrypted_[^/]*$|\.age$'
       - id: actionlint
         name: Lint GitHub Actions workflow files
-        # Lints .github/workflows/*.yaml: schema, expression syntax, and
+        # Lints .github/workflows/: schema, expression syntax, and
         # matrix / needs wiring. Via shellcheck on PATH it also lints the
         # embedded `run:` scripts, which the lint-bash hook cannot see (it
         # lints files whose first line is a shell shebang).

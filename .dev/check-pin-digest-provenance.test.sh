@@ -50,7 +50,7 @@ readonly EXIT_OK=0
 readonly EXIT_REPOINT=1
 readonly EXIT_CANNOT_RUN=2
 readonly WORKFLOW_DIR='.github/workflows'
-readonly WORKFLOW='ci.yaml'
+readonly WORKFLOW='ci.yml'
 readonly WORKFLOW_PATH="${WORKFLOW_DIR}/${WORKFLOW}"
 readonly ACTIONS_DIR='.github/actions'
 readonly COMPOSITE_PATH="${ACTIONS_DIR}/setup/action.yml"
@@ -96,7 +96,7 @@ pair_head=''
 
 # @description Write a minimal workflow file containing the given `uses:` lines.
 # @arg $1 tree root
-# @arg $2 workflow file name (e.g. ci.yaml)
+# @arg $2 workflow file name (e.g. ci.yml)
 # @arg $@ remaining args are literal `uses:` values with their trailing comment
 function write_workflow() {
   local -r root="$1"

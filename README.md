@@ -68,7 +68,7 @@ Run every check:
 .dev/in-devshell.sh pre-commit run --all-files
 ```
 
-What CI runs, in [`ci.yaml`](.github/workflows/ci.yaml), on every pull request
+What CI runs, in [`ci.yml`](.github/workflows/ci.yml), on every pull request
 and every push to `main`:
 
 - `lint` — the same checks in the same shell, a secret scan of the whole
