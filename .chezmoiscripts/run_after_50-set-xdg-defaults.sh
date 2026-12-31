@@ -470,17 +470,13 @@ function run_script() {
     STUB_CALLS="${dir}/calls" PATH="${dir}/bin:${PATH}" bash -- "${script}" "$@"
 }
 
-# @description Run scan_stale_handlers in a subshell with HOME and
-# XDG_CONFIG_HOME pointed into a fixture directory.
+# @description Run scan_stale_handlers with HOME and XDG_CONFIG_HOME pointed
+# into a fixture directory for that call only.
 # @arg $1 dir Directory holding home/ and config/.
 # @stderr scan_stale_handlers' report.
 function scan_stale_handlers_in() {
   local -r dir="$1"
-  (
-    HOME="${dir}/home"
-    XDG_CONFIG_HOME="${dir}/config"
-    scan_stale_handlers
-  )
+  HOME="${dir}/home" XDG_CONFIG_HOME="${dir}/config" scan_stale_handlers
 }
 
 # @description Print the directories set_app_dirs builds, one per line.
@@ -817,9 +813,7 @@ FIXTURE
   mkdir --parents -- "${xdg_dir}/config" "${xdg_dir}/home/.config"
   printf '%s\n' '[Default Applications]' 'text/html=dead.desktop;' > "${xdg_dir}/config/mimeapps.list"
   stale_output="$(
-    HOME="${xdg_dir}/home"
-    XDG_CONFIG_HOME="${xdg_dir}/config"
-    scan_stale_handlers 2>&1 > /dev/null
+    HOME="${xdg_dir}/home" XDG_CONFIG_HOME="${xdg_dir}/config" scan_stale_handlers 2>&1 > /dev/null
   )"
   if [[ "${stale_output}" == *'dead.desktop'* ]]; then
     printf 'ok   mimeapps.list read from XDG_CONFIG_HOME\n'
