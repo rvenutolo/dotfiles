@@ -681,21 +681,22 @@ requests hard enough to redden the run by itself.
 
 `.dev/check-pin-digest-provenance.sh` is the gate on Renovate's automerge path.
 It diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`) in the
-workflows and in the composite actions at `.github/actions/<name>/action.yml`
-(or `action.yaml`), every pre-commit `rev:` (`<sha>  # frozen: <version>`), and
-every annotated tool pin's `_SHA256` in the workflows (the preset reads tool pins
-nowhere else) against the PR's base ref and fails any SHA that moved while
-its version label did not — a repointed released tag or a re-uploaded release
-asset, which no legitimate release produces. On the PR side it also exits 2 for
-a tool pin shaped so Renovate would skip it: anything outside the preset's
-exact grammar (single spaces in the comment, only `versioning=` after
-`depName`, lowercase hex, no CRLF), a `_SHA256` line not directly under its
-`_VERSION` line, or a comment after a `_VERSION` value with a `_SHA256` under
-it, which Renovate reads as a version-only pin. A comment after a `_SHA256`
-value is fine. The base side is not shape-checked, so a PR that reshapes a pin
-can land. It exists because `minimumReleaseAge` is blind to exactly that
-shape (see the Renovate note above); with every update type automerging, this
-is the only automated check standing between a repointed tag and `main`.
+workflows directly under `.github/workflows/` and in every `action.yml` or
+`action.yaml` at any depth under `.github/actions/`, every pre-commit `rev:`
+(`<sha>  # frozen: <version>`), and every annotated tool pin's `_SHA256` in the
+workflows (the preset reads tool pins nowhere else) against the PR's base ref
+and fails any SHA that moved while its version label did not — a repointed
+released tag or a re-uploaded release asset, which no legitimate release
+produces. On the PR side it also exits 2 for a tool pin shaped so Renovate would
+skip it: anything outside the preset's exact grammar (single spaces in the
+comment, only `versioning=` after `depName`, lowercase hex, no CRLF), a
+`_SHA256` line not directly under its `_VERSION` line, or a comment after a
+`_VERSION` value with a `_SHA256` under it, which Renovate reads as a
+version-only pin. A comment after a `_SHA256` value is fine. The base side is
+not shape-checked, so a PR that reshapes a pin can land. It exists because
+`minimumReleaseAge` is blind to exactly that shape (see the Renovate note
+above); with every update type automerging, this is the only automated check
+standing between a repointed tag and `main`.
 
 Facts worth keeping straight before editing it:
 
@@ -715,9 +716,13 @@ Facts worth keeping straight before editing it:
   a repoint. Renovate always writes the dereferenced commit, so only a hand-edit
   can produce it. Loud false positive, not a silent gap.
 - **Exit 2 is not exit 1.** A pin shape it cannot parse, an unresolvable base
-  ref, an unreadable base or head file, a side with no scanned file at all, or
-  a head side with no pin exits 2 (could not run), never 0. A gate that cannot read its input must
-  never report OK.
+  ref, an unreadable base or head file, a directory it cannot list, a side with
+  no scanned file at all, or a head side with no pin exits 2 (could not run),
+  never 0. A gate that cannot read its input must never report OK.
+- **Both sides list files broadly and `is_scanned_file` alone picks them.** A
+  path only one side scans makes its pins one-sided, and a repoint there passes.
+  Paths stay NUL-separated throughout: `git ls-tree` without `-z` quotes a
+  non-ASCII name, which then matches nothing.
 - **It finds the repo from its own path**, not the working directory, so it
   scans the whole repo wherever it is run from.
 - Floating-major labels (`# v7`) retarget legitimately, and telling that from a

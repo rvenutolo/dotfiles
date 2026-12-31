@@ -52,14 +52,15 @@ readonly EXIT_CANNOT_RUN=2
 readonly WORKFLOW_DIR='.github/workflows'
 readonly WORKFLOW='ci.yaml'
 readonly WORKFLOW_PATH="${WORKFLOW_DIR}/${WORKFLOW}"
-readonly COMPOSITE_DIR='.github/actions/setup'
-readonly COMPOSITE='action.yml'
+readonly ACTIONS_DIR='.github/actions'
+readonly COMPOSITE_PATH="${ACTIONS_DIR}/setup/action.yml"
 # A second workflow holding one unchanged pin; see write_anchor_pins.
 readonly ANCHOR_WORKFLOW='anchor.yaml'
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
 # The base ref the git-ref cases check against: the scratch repo's one commit.
 readonly HEAD_REF='HEAD'
 readonly UNREADABLE_MODE='000'
+readonly READABLE_DIR_MODE='755'
 # Deliberately hex-with-letters, not all digits: an all-digit fixture makes the
 # uppercase/lowercase case below a no-op that silently tests nothing.
 readonly SHA_A='a1b1c1d1e1f11111111111111111111111111111'
@@ -114,20 +115,20 @@ function write_workflow() {
 # @description Write a minimal composite action file containing the given
 # `uses:` lines.
 # @arg $1 tree root
-# @arg $2 action file name (action.yml or action.yaml)
+# @arg $2 action file path relative to the root
 # @arg $@ remaining args are literal `uses:` values with their trailing comment
 function write_composite() {
   local -r root="$1"
-  local -r name="$2"
+  local -r path="$2"
   shift 2
   local uses
-  mkdir --parents -- "${root}/${COMPOSITE_DIR}"
+  mkdir --parents -- "${root}/${path%/*}"
   {
     printf 'name: T\ndescription: T\nruns:\n  using: composite\n  steps:\n'
     for uses in "$@"; do
       printf '    - uses: %s\n' "${uses}"
     done
-  } > "${root}/${COMPOSITE_DIR}/${name}"
+  } > "${root}/${path}"
 }
 
 # @description Write a second workflow holding one digest pin, the same on
@@ -362,8 +363,8 @@ function case_partial_repoint() {
 function case_composite_repoint() {
   new_pair 'composite-repoint'
   write_anchor_pins "${pair_base}" "${pair_head}"
-  write_composite "${pair_base}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
-  write_composite "${pair_head}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  write_composite "${pair_base}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
   assert_case 'composite action repoint fails' "${EXIT_REPOINT}" "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" \
     "${pair_base}" "${pair_head}"
 }
@@ -374,8 +375,8 @@ function case_composite_repoint() {
 function case_composite_bump() {
   new_pair 'composite-bump'
   write_anchor_pins "${pair_base}" "${pair_head}"
-  write_composite "${pair_base}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
-  write_composite "${pair_head}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_B} # v7.0.3"
+  write_composite "${pair_base}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_B} # v7.0.3"
   assert_case 'composite action bump passes' "${EXIT_OK}" "${TWO_PINS_BANNER}" "${pair_base}" "${pair_head}"
 }
 
@@ -384,8 +385,8 @@ function case_composite_bump() {
 function case_composite_yaml_repoint() {
   new_pair 'composite-yaml-repoint'
   write_anchor_pins "${pair_base}" "${pair_head}"
-  write_composite "${pair_base}" 'action.yaml' "${CACHE_ACTION}@${SHA_A} # v7.0.2"
-  write_composite "${pair_head}" 'action.yaml' "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  write_composite "${pair_base}" "${COMPOSITE_PATH%.yml}.yaml" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE_PATH%.yml}.yaml" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
   assert_case 'composite action.yaml repoint fails' "${EXIT_REPOINT}" "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" \
     "${pair_base}" "${pair_head}"
 }
@@ -397,8 +398,8 @@ function case_composite_yaml_repoint() {
 function case_composite_tool_pins_not_read() {
   new_pair 'composite-tool-pins'
   write_anchor_pins "${pair_base}" "${pair_head}"
-  write_composite "${pair_head}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
-  printf '%s\n' "${PRE_COMMIT_COMMENT}" >> "${pair_head}/${COMPOSITE_DIR}/${COMPOSITE}"
+  write_composite "${pair_head}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  printf '%s\n' "${PRE_COMMIT_COMMENT}" >> "${pair_head}/${COMPOSITE_PATH}"
   assert_case 'composite action does not read tool pins' "${EXIT_OK}" "${TWO_PINS_BANNER}" \
     "${pair_base}" "${pair_head}"
 }
@@ -809,19 +810,76 @@ function case_git_ref_repoint() {
     "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${repo}" "${HEAD_REF}"
 }
 
-# @description A composite action repoint seen through the git-ref path, whose
-# file list comes from `git ls-tree` rather than a glob.
-# @noargs
-function case_git_ref_composite_repoint() {
+# @description Commit a file's pin in a scratch repo, repoint it in the
+# worktree, and assert that the gate fails. The base file list comes from
+# `git ls-tree` and the head one from the file system, so a path only one of
+# them recognises makes the pin one-sided and the repoint passes.
+# @arg $1 case name
+# @arg $2 directory name under tmp_root
+# @arg $3 path of the action file to pin in, relative to the repo root
+function assert_git_composite_repoint() {
+  local -r name="$1"
+  local -r repo_name="$2"
+  local -r path="$3"
   local repo
-  repo="$(new_git_repo 'git-composite' "actions/checkout@${SHA_A} # v7.0.1" \
+  repo="$(new_git_repo "${repo_name}" "actions/checkout@${SHA_A} # v7.0.1" \
     "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
   readonly repo
-  write_composite "${repo}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  # Git's default, set so the user's git config cannot turn it off: ls-tree
+  # quotes a path holding unusual bytes unless told otherwise.
+  git -C "${repo}" config core.quotePath true
+  write_composite "${repo}" "${path}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
   commit_all "${repo}" 'composite'
-  write_composite "${repo}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
-  assert_git_case 'git-ref base: composite repoint fails' "${EXIT_REPOINT}" \
+  write_composite "${repo}" "${path}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  assert_git_case "${name}" "${EXIT_REPOINT}" "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" "${repo}" "${HEAD_REF}"
+}
+
+# @description A composite action repoint seen through the git-ref path, for
+# every kind of path an action file can have.
+# @noargs
+function case_git_ref_composite_repoint() {
+  assert_git_composite_repoint 'git-ref base: composite repoint fails' 'git-composite' "${COMPOSITE_PATH}"
+  assert_git_composite_repoint 'git-ref base: dot-prefixed action repoint fails' 'git-composite-dot' \
+    "${ACTIONS_DIR}/.setup/action.yml"
+  assert_git_composite_repoint 'git-ref base: non-ASCII action repoint fails' 'git-composite-non-ascii' \
+    "${ACTIONS_DIR}/sétup/action.yml"
+  assert_git_composite_repoint 'git-ref base: invalid UTF-8 action repoint fails' 'git-composite-invalid-utf8' \
+    "${ACTIONS_DIR}/"$'a\xffb/action.yml'
+  assert_git_composite_repoint 'git-ref base: newline action repoint fails' 'git-composite-newline' \
+    "${ACTIONS_DIR}/"$'a\nb/action.yml'
+  assert_git_composite_repoint 'git-ref base: nested action repoint fails' 'git-composite-nested' \
+    "${ACTIONS_DIR}/a/b/action.yml"
+  assert_git_composite_repoint 'git-ref base: top-level action repoint fails' 'git-composite-top' \
+    "${ACTIONS_DIR}/action.yml"
+}
+
+# @description A dot-prefixed workflow file is scanned on both sides.
+# @noargs
+function case_git_ref_dot_workflow_repoint() {
+  local -r dot_workflow='.x.yaml'
+  local repo
+  repo="$(new_git_repo 'git-dot-workflow' "actions/checkout@${SHA_A} # v7.0.1" \
+    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  readonly repo
+  write_workflow "${repo}" "${dot_workflow}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  commit_all "${repo}" 'dot workflow'
+  write_workflow "${repo}" "${dot_workflow}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  assert_git_case 'git-ref base: dot-prefixed workflow repoint fails' "${EXIT_REPOINT}" \
     "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" "${repo}" "${HEAD_REF}"
+}
+
+# @description GitHub runs only the workflows directly under
+# .github/workflows/, so a file in a subdirectory is not scanned.
+# @noargs
+function case_nested_workflow_ignored() {
+  local -r nested_dir='nested'
+  new_pair 'nested-workflow'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  mkdir -- "${pair_base}/${WORKFLOW_DIR}/${nested_dir}" "${pair_head}/${WORKFLOW_DIR}/${nested_dir}"
+  write_workflow "${pair_base}" "${nested_dir}/${WORKFLOW}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_workflow "${pair_head}" "${nested_dir}/${WORKFLOW}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  assert_case 'workflow in a subdirectory is ignored' "${EXIT_OK}" "${ONE_PIN} across 1 file(s)" \
+    "${pair_base}" "${pair_head}"
 }
 
 # @description An unresolvable base ref is an operational failure, never a
@@ -915,16 +973,16 @@ function case_head_unterminated_tool_repoint() {
     "${REPOINT_MSG}: github-release-attachments:twpayne/chezmoi (${TOOL_VERSION})" "${pair_base}" "${pair_head}"
 }
 
-# @description Make a fixture file unreadable, failing the case outright when
-# it stays readable (as under root): a readable fixture would let the
-# unreadable-file cases pass without reaching the read error they guard.
-# @arg $1 file to make unreadable
-# @exitcode 0 the file is now unreadable
-# @exitcode 1 the file is still readable
+# @description Make a fixture file or directory unreadable, failing the case
+# outright when it stays readable (as under root): a readable fixture would let
+# the unreadable-path cases pass without reaching the read error they guard.
+# @arg $1 path to make unreadable
+# @exitcode 0 the path is now unreadable
+# @exitcode 1 the path is still readable
 function make_unreadable() {
-  local -r file="$1"
-  chmod "${UNREADABLE_MODE}" -- "${file}"
-  [[ ! -r "${file}" ]]
+  local -r path="$1"
+  chmod "${UNREADABLE_MODE}" -- "${path}"
+  [[ ! -r "${path}" ]]
 }
 
 # @description A base file that is listed but cannot be read must stop the
@@ -956,6 +1014,25 @@ function case_unreadable_head_file() {
     return 0
   fi
   assert_case "${name}" "${EXIT_CANNOT_RUN}" "${CANNOT_READ_MSG}" "${pair_base}" "${pair_head}"
+}
+
+# @description A directory that cannot be listed must stop the gate: read as
+# empty, the pins below it go unseen and the gate reports OK.
+# @noargs
+function case_unlistable_head_directory() {
+  local -r name='unlistable head directory exits 2'
+  new_pair 'unlistable-head'
+  local -r directory="${pair_head}/${COMPOSITE_PATH%/*}"
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  write_composite "${pair_base}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE_PATH}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  if make_unreadable "${directory}"; then
+    assert_case "${name}" "${EXIT_CANNOT_RUN}" 'cannot list' "${pair_base}" "${pair_head}"
+  else
+    record_failure "${name}" 'fixture is still readable'
+  fi
+  # Listable again, so the suite can remove its temp root.
+  chmod "${READABLE_DIR_MODE}" -- "${directory}"
 }
 
 # @description A head side with no scanned file is no input, and a check with
@@ -1066,9 +1143,12 @@ function main() {
   case_git_ref_clean
   case_git_ref_repoint
   case_git_ref_composite_repoint
+  case_git_ref_dot_workflow_repoint
+  case_nested_workflow_ignored
   case_git_ref_missing_dies
   case_unreadable_base_file
   case_unreadable_head_file
+  case_unlistable_head_directory
   case_zero_head_files
   case_zero_base_files
   case_zero_head_pins

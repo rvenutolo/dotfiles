@@ -2,8 +2,8 @@
 
 # @description Lint: a pinned SHA may not move under an unchanged version
 # label. Diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`)
-# in .github/workflows/ and in the composite actions at
-# .github/actions/<name>/action.yml (or action.yaml), and every pre-commit hook
+# in the workflows directly under .github/workflows/ and in every action.yml or
+# action.yaml at any depth under .github/actions/, and every pre-commit hook
 # pin (`rev: <sha>  # frozen: <version>`) in .pre-commit-config.yaml, against
 # the base ref. A SHA that changed while its version label did not is a
 # repointed released tag — the digest-repoint supply-chain class — and fails.
@@ -46,7 +46,8 @@
 #
 # It checks the repo it lives in, found from its own path, so it runs the same
 # from any working directory. A side with no scanned file at all, or a head
-# side with no pin, exits 2: a check with no input has compared nothing.
+# side with no pin, exits 2: a check with no input has compared nothing. So
+# does a directory it cannot list.
 #
 # Runs in CI as the `pin-provenance` job, on pull_request events only, and
 # not as a pre-commit hook. The pre-commit hook runs its self-test instead,
@@ -86,8 +87,11 @@ readonly REPO_ROOT
 readonly BASE_DIR="${BASE_DIR_OVERRIDE:-}"
 readonly HEAD_DIR="${HEAD_DIR_OVERRIDE:-${REPO_ROOT}}"
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
-# Names of each side's files in the temp directory: its scanned file list, the
-# content of the file being read, and its pin tuples.
+# Name of the temp file holding every path under a directory root's .github/.
+readonly CANDIDATES_NAME='candidates'
+# Names of each side's files in the temp directory: its scanned file list
+# (NUL-separated, since a file name can hold a newline), the content of the file
+# being read, and its pin tuples.
 readonly FILE_LIST_NAME='scanned-files'
 readonly CONTENT_NAME='content'
 readonly TUPLES_NAME='tuples'
@@ -129,47 +133,64 @@ function remove_tmp_dir() {
 }
 
 # @description True if a repo-relative path is one this gate scans: a workflow
-# YAML directly under .github/workflows/, a composite action's action.yml or
-# action.yaml one directory below .github/actions/, or the pre-commit config. One
-# predicate shared by the head-side glob and the base-side git-ls-tree scan, so
-# the two sides cannot drift on what counts as a scanned file.
+# YAML directly under .github/workflows/ (GitHub runs no others), an action.yml
+# or action.yaml at any depth under .github/actions/, or the pre-commit config.
+# Both sides list files broadly and leave the choice to this one predicate, so
+# they cannot differ on what counts as a scanned file: a path only one side
+# scans makes its pins one-sided, and a repoint there passes. Glob patterns
+# rather than regexes, because a regex does not match a file name holding bytes
+# that are invalid in the locale.
 # @arg $1 path relative to a scan root
 # @exitcode 0 the path is scanned
 # @exitcode 1 the path is not scanned
 function is_scanned_file() {
   local -r path="$1"
-  [[ "${path}" =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] && return 0
-  [[ "${path}" =~ ^\.github/actions/[^/]+/action\.ya?ml$ ]] && return 0
-  [[ "${path}" == "${PRE_COMMIT_FILE}" ]] && return 0
-  return 1
+  case "${path}" in
+    .github/workflows/*/*)
+      return 1
+      ;;
+    .github/workflows/*.yml | .github/workflows/*.yaml)
+      return 0
+      ;;
+    .github/actions/action.yml | .github/actions/action.yaml)
+      return 0
+      ;;
+    .github/actions/*/action.yml | .github/actions/*/action.yaml)
+      return 0
+      ;;
+    "${PRE_COMMIT_FILE}")
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 # @description Emit the scanned file list (paths relative to the given root)
 # for a real directory root. Used for the head side always, and for the base
-# side when BASE_DIR_OVERRIDE points at a directory instead of a git ref.
+# side when BASE_DIR_OVERRIDE points at a directory instead of a git ref. A
+# directory that cannot be listed dies loud rather than reading as empty.
 # @arg $1 root directory
-# @stdout one repo-relative path per line
+# @stdout one repo-relative path per scanned file, each ended by a NUL
 function scanned_files_under() {
   local -r root="$1"
+  local -r candidates_file="${tmp_dir}/${CANDIDATES_NAME}"
   local -a candidates=()
-  local candidate rel
-  shopt -s nullglob
-  candidates=(
-    "${root}/.github/workflows/"*.yaml
-    "${root}/.github/workflows/"*.yml
-    "${root}/.github/actions/"*/action.yaml
-    "${root}/.github/actions/"*/action.yml
-  )
-  shopt -u nullglob
+  local candidate
+  if [[ -d "${root}/.github" ]]; then
+    find "${root}/.github" ! -type d -printf '.github/%P\0' > "${candidates_file}" \
+      || die_op "cannot list ${root}/.github"
+    mapfile -d '' -t candidates < "${candidates_file}"
+  fi
+  if [[ -f "${root}/${PRE_COMMIT_FILE}" ]]; then
+    candidates+=("${PRE_COMMIT_FILE}")
+  fi
   for candidate in "${candidates[@]}"; do
-    rel="${candidate#"${root}"/}"
-    if is_scanned_file "${rel}"; then
-      printf '%s\n' "${rel}"
+    if is_scanned_file "${candidate}"; then
+      printf '%s\0' "${candidate}"
     fi
   done
-  if [[ -f "${root}/${PRE_COMMIT_FILE}" ]]; then
-    printf '%s\n' "${PRE_COMMIT_FILE}"
-  fi
 }
 
 # @description Resolve the base-side file list once via a single git ls-tree.
@@ -187,10 +208,11 @@ function load_base_file_list() {
   # Written to a file before mapfile rather than piped into it: mapfile reading
   # from a process substitution returns 0 even when the producer died, so a
   # failed git ls-tree would arrive here as an empty (and therefore "clean")
-  # base.
-  git -C "${REPO_ROOT}" ls-tree -r --name-only "${BASE_REF}" > "${tree_file}" \
+  # base. NUL-separated because ls-tree otherwise quotes a path holding unusual
+  # bytes, which then matches no scanned path.
+  git -C "${REPO_ROOT}" ls-tree -r -z --name-only "${BASE_REF}" > "${tree_file}" \
     || die_op "git ls-tree failed for ${BASE_REF}"
-  mapfile -t tree_paths < "${tree_file}"
+  mapfile -d '' -t tree_paths < "${tree_file}"
   for path in "${tree_paths[@]}"; do
     if is_scanned_file "${path}"; then
       base_file_set["${path}"]=1
@@ -204,7 +226,7 @@ function load_base_file_list() {
 # discovered under its own (old) base-side path, so the rename lands as a SHA
 # comparison on a shared key rather than a file that "is absent from base".
 # @noargs
-# @stdout one repo-relative path per line
+# @stdout one repo-relative path per scanned file, each ended by a NUL
 function base_files() {
   if [[ -n "${BASE_DIR}" ]]; then
     scanned_files_under "${BASE_DIR}"
@@ -213,7 +235,7 @@ function base_files() {
   load_base_file_list
   local path
   for path in "${!base_file_set[@]}"; do
-    printf '%s\n' "${path}"
+    printf '%s\0' "${path}"
   done
 }
 
@@ -444,7 +466,7 @@ function collect_tuples() {
       ;;
   esac
   [[ -s "${file_list}" ]] || die_op "no scanned files on the ${side} side"
-  while IFS= read -r file; do
+  while IFS= read -r -d '' file; do
     # Written to a file rather than captured with a command substitution: a
     # die_op inside one exits only that subshell, and the ERR trap of each
     # shell the exit passes through then adds an error line of its own.
@@ -587,7 +609,7 @@ function main() {
   # scanned nothing and a clean run that scanned everything are the same
   # verdict but very different facts, and only the counts separate them.
   local -a head_files=()
-  mapfile -t head_files < "${tmp_dir}/head-${FILE_LIST_NAME}"
+  mapfile -d '' -t head_files < "${tmp_dir}/head-${FILE_LIST_NAME}"
   local -i pin_count=0
   if [[ -n "${head_tuples}" ]]; then
     pin_count="$(printf '%s\n' "${head_tuples}" | wc --lines)"
