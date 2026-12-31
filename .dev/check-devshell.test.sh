@@ -253,6 +253,10 @@ function cannot_run_cases() {
   run_checker ''
   expect_cannot_run 'a git failure exits 2' 'git ls-files failed'
 
+  new_case 'no-tmp'
+  TMPDIR="${tmp_root}/absent" run_checker ''
+  expect_cannot_run 'an unusable TMPDIR exits 2' 'cannot create a temp directory'
+
   new_case 'outside'
   status=0
   env --unset=DEV_SHELL_BIN_DIRS "${repo}/${CHECKER_REL}" > /dev/null 2> "${tmp_root}/stderr" || status=$?
@@ -264,12 +268,16 @@ function cannot_run_cases() {
 # @noargs
 function main() {
   local -a git_env_vars
-  local git_env_var tool tool_path
+  local git_env_var scratch tool tool_path
   trap suite::cleanup EXIT
-  if ! tmp_root="$(mktemp --directory)"; then
+  if ! scratch="$(mktemp --directory)"; then
     log::err 'cannot create a temp directory'
     exit "${EXIT_CANNOT_RUN}"
   fi
+  readonly scratch
+  tmp_root="${scratch}"
+  # Resolved, so it compares equal to the paths the checker resolves.
+  tmp_root="$(realpath -- "${scratch}")"
   # Git exports GIT_DIR, GIT_INDEX_FILE and friends to hooks, and this suite
   # runs as a pre-commit hook. Inherited, they make every git command on a
   # scratch repository act on the real one instead.

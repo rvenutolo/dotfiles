@@ -14,8 +14,8 @@
 # @stderr one line per violation, then a count, or one error line
 # @exitcode 0 no violations
 # @exitcode 1 one or more violations
-# @exitcode 2 not run inside the shell, the tool list or a template could not
-#   be read, or either held nothing to check
+# @exitcode 2 could not run: not inside the shell, no temp directory, the tool
+#   list or a template could not be read, or either held nothing to check
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -105,12 +105,13 @@ function read_tools() {
 # @description Write every lookPath call in the tracked templates to a file,
 # as the template's path, a NUL, the program's name, and a newline.
 # @arg $1 output file to write
-# @exitcode 2 git failed, a template could not be read, or none has a call
+# @exitcode 2 the repository could not be entered, git failed, a template could
+#   not be read, or none has a call
 function find_look_paths() {
   local -r output="$1"
   local -a templates
   local -i status=0
-  cd -- "${REPO_ROOT}"
+  cd -- "${REPO_ROOT}" || die "cannot enter ${REPO_ROOT}"
   git ls-files -z -- "${TEMPLATE_PATHSPECS[@]}" > "${tmp_dir}/templates" || die 'git ls-files failed'
   mapfile -d '' -t templates < "${tmp_dir}/templates"
   # --text: an encrypted template can hold bytes grep takes for binary data.
@@ -195,7 +196,7 @@ function check_look_paths() {
 # @stderr one line per violation, then a count, or one error line
 # @exitcode 0 no violations
 # @exitcode 1 one or more violations
-# @exitcode 2 there was nothing to check, or it could not be read
+# @exitcode 2 could not run
 function main() {
   if [[ -z "${DEV_SHELL_BIN_DIRS:-}" ]]; then
     die 'DEV_SHELL_BIN_DIRS is not set; run this through .dev/in-devshell.sh'
@@ -203,7 +204,9 @@ function main() {
   IFS=':' read -r -a bin_dirs <<< "${DEV_SHELL_BIN_DIRS}"
   read_tools
   trap remove_tmp_dir EXIT
-  tmp_dir="$(mktemp --directory)"
+  if ! tmp_dir="$(mktemp --directory)"; then
+    die 'cannot create a temp directory'
+  fi
   readonly tmp_dir
   local -r look_paths="${tmp_dir}/look-paths"
   find_look_paths "${look_paths}"
