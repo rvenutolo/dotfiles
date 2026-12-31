@@ -2,16 +2,18 @@
 
 # @description Lint: a pinned SHA may not move under an unchanged version
 # label. Diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`)
-# in .github/workflows/ and every pre-commit hook pin
-# (`rev: <sha>  # frozen: <version>`) in .pre-commit-config.yaml against the
-# base ref. A SHA that changed while its version label did not is a repointed
-# released tag — the digest-repoint supply-chain class — and fails.
+# in .github/workflows/ and in the composite actions at
+# .github/actions/<name>/action.yml (or action.yaml), and every pre-commit hook
+# pin (`rev: <sha>  # frozen: <version>`) in .pre-commit-config.yaml, against
+# the base ref. A SHA that changed while its version label did not is a
+# repointed released tag — the digest-repoint supply-chain class — and fails.
 #
 # It also diffs every annotated tool pin in .github/workflows/ (a
 # `# renovate:` comment, a `<NAME>_VERSION:` line and a `<NAME>_SHA256:` line,
-# the shape the shared renovate-config preset updates). A sha256 that changed
-# under the same version is a release asset re-uploaded with different
-# content: the same class, for a downloaded binary instead of a tag.
+# the shape the shared renovate-config preset updates, which it reads in
+# workflows only). A sha256 that changed under the same version is a release
+# asset re-uploaded with different content: the same class, for a downloaded
+# binary instead of a tag.
 #
 # Why this exists as a separate gate: `minimumReleaseAge` does not catch it.
 # Renovate ages a `digest` update against the release timestamp of the matched
@@ -127,7 +129,8 @@ function remove_tmp_dir() {
 }
 
 # @description True if a repo-relative path is one this gate scans: a workflow
-# YAML directly under .github/workflows/, or the pre-commit config. One
+# YAML directly under .github/workflows/, a composite action's action.yml or
+# action.yaml one directory below .github/actions/, or the pre-commit config. One
 # predicate shared by the head-side glob and the base-side git-ls-tree scan, so
 # the two sides cannot drift on what counts as a scanned file.
 # @arg $1 path relative to a scan root
@@ -136,6 +139,7 @@ function remove_tmp_dir() {
 function is_scanned_file() {
   local -r path="$1"
   [[ "${path}" =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] && return 0
+  [[ "${path}" =~ ^\.github/actions/[^/]+/action\.ya?ml$ ]] && return 0
   [[ "${path}" == "${PRE_COMMIT_FILE}" ]] && return 0
   return 1
 }
@@ -148,12 +152,17 @@ function is_scanned_file() {
 function scanned_files_under() {
   local -r root="$1"
   local -a candidates=()
-  local workflow rel
+  local candidate rel
   shopt -s nullglob
-  candidates=("${root}/.github/workflows/"*.yaml "${root}/.github/workflows/"*.yml)
+  candidates=(
+    "${root}/.github/workflows/"*.yaml
+    "${root}/.github/workflows/"*.yml
+    "${root}/.github/actions/"*/action.yaml
+    "${root}/.github/actions/"*/action.yml
+  )
   shopt -u nullglob
-  for workflow in "${candidates[@]}"; do
-    rel="${workflow#"${root}"/}"
+  for candidate in "${candidates[@]}"; do
+    rel="${candidate#"${root}"/}"
     if is_scanned_file "${rel}"; then
       printf '%s\n' "${rel}"
     fi
@@ -234,8 +243,9 @@ function base_content() {
 }
 
 # @description Emit `identity|version|sha` tuples for the GitHub Actions pins
-# in one workflow's content on stdin. A `uses:` line carrying an `@` that the
-# strict pin pattern does not match is a coverage gap, not a pass, so it dies.
+# in the content of one workflow or composite action on stdin. A `uses:` line
+# carrying an `@` that the strict pin pattern does not match is a coverage gap,
+# not a pass, so it dies.
 # @arg $1 file path, for diagnostics
 # @stdout one `identity|version|sha` tuple per pin
 function extract_action_pins() {
@@ -384,7 +394,9 @@ function extract_tool_pins() {
 
 # @description Emit `identity|version|sha` tuples for one file's content on
 # stdin, dispatching on which kind of file it is. A workflow carries both
-# action pins and tool pins, so it is read twice from the same content.
+# action pins and tool pins, so it is read twice from the same content. A
+# composite action is read for action pins only: the shared preset does not
+# update tool pins there, so its grammar does not apply.
 # @arg $1 file path relative to the repo root
 # @arg $2 side being read: `head` or `base`
 # @stdout one `identity|version|sha` tuple per pin
@@ -392,14 +404,23 @@ function extract_pins() {
   local -r file="$1"
   local -r side="$2"
   local content
-  if [[ "${file}" == "${PRE_COMMIT_FILE}" ]]; then
-    extract_pre_commit_pins "${file}"
-  else
-    content="$(cat)"
-    readonly content
-    extract_action_pins "${file}" <<< "${content}"
-    extract_tool_pins "${file}" "${side}" <<< "${content}"
-  fi
+  case "${file}" in
+    "${PRE_COMMIT_FILE}")
+      extract_pre_commit_pins "${file}"
+      ;;
+    .github/actions/*)
+      extract_action_pins "${file}"
+      ;;
+    .github/workflows/*)
+      content="$(cat)"
+      readonly content
+      extract_action_pins "${file}" <<< "${content}"
+      extract_tool_pins "${file}" "${side}" <<< "${content}"
+      ;;
+    *)
+      die_op "no pin extractor for ${file}"
+      ;;
+  esac
 }
 
 # @description Emit every pin tuple on one side of the diff. The side's file

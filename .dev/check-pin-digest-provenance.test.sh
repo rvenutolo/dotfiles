@@ -52,6 +52,8 @@ readonly EXIT_CANNOT_RUN=2
 readonly WORKFLOW_DIR='.github/workflows'
 readonly WORKFLOW='ci.yaml'
 readonly WORKFLOW_PATH="${WORKFLOW_DIR}/${WORKFLOW}"
+readonly COMPOSITE_DIR='.github/actions/setup'
+readonly COMPOSITE='action.yml'
 # A second workflow holding one unchanged pin; see write_anchor_pins.
 readonly ANCHOR_WORKFLOW='anchor.yaml'
 readonly PRE_COMMIT_FILE='.pre-commit-config.yaml'
@@ -65,6 +67,8 @@ readonly SHA_B='a2b2c2d2e2f22222222222222222222222222222'
 readonly SHA_C='a3b3c3d3e3f33333333333333333333333333333'
 readonly SHA256_A='a1b1c1d1e1f1111111111111111111111111111111111111111111111111111a'
 readonly SHA256_B='a2b2c2d2e2f2222222222222222222222222222222222222222222222222222b'
+# The action the composite action fixtures pin.
+readonly CACHE_ACTION='nix-community/cache-nix-action'
 # Tool-pin fixture lines, each indented two spaces as an env block entry.
 readonly CHEZMOI_COMMENT='  # renovate: datasource=github-release-attachments depName=twpayne/chezmoi'
 readonly PRE_COMMIT_COMMENT='  # renovate: datasource=pypi depName=pre-commit'
@@ -105,6 +109,25 @@ function write_workflow() {
       printf '      - uses: %s\n' "${uses}"
     done
   } > "${root}/${WORKFLOW_DIR}/${name}"
+}
+
+# @description Write a minimal composite action file containing the given
+# `uses:` lines.
+# @arg $1 tree root
+# @arg $2 action file name (action.yml or action.yaml)
+# @arg $@ remaining args are literal `uses:` values with their trailing comment
+function write_composite() {
+  local -r root="$1"
+  local -r name="$2"
+  shift 2
+  local uses
+  mkdir --parents -- "${root}/${COMPOSITE_DIR}"
+  {
+    printf 'name: T\ndescription: T\nruns:\n  using: composite\n  steps:\n'
+    for uses in "$@"; do
+      printf '    - uses: %s\n' "${uses}"
+    done
+  } > "${root}/${COMPOSITE_DIR}/${name}"
 }
 
 # @description Write a second workflow holding one digest pin, the same on
@@ -330,6 +353,54 @@ function case_partial_repoint() {
   write_workflow "${head}" "${WORKFLOW}" "actions/checkout@${SHA_A} # v7.0.1"
   write_workflow "${head}" 'link.yaml' "actions/checkout@${SHA_B} # v7.0.1"
   assert_case 'repoint in one of two files fails' "${EXIT_REPOINT}" "${REPOINT_MSG}" "${base}" "${head}"
+}
+
+# @description A pin repointed inside a composite action must fail like one in
+# a workflow. The anchor pins make both sides scannable without the composite
+# action, so an unscanned one would pass.
+# @noargs
+function case_composite_repoint() {
+  new_pair 'composite-repoint'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  write_composite "${pair_base}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  assert_case 'composite action repoint fails' "${EXIT_REPOINT}" "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" \
+    "${pair_base}" "${pair_head}"
+}
+
+# @description A real release of an action pinned in a composite action moves
+# both the SHA and the label. Must pass, with the pin counted.
+# @noargs
+function case_composite_bump() {
+  new_pair 'composite-bump'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  write_composite "${pair_base}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_B} # v7.0.3"
+  assert_case 'composite action bump passes' "${EXIT_OK}" "${TWO_PINS_BANNER}" "${pair_base}" "${pair_head}"
+}
+
+# @description GitHub also accepts the `.yaml` name for a composite action.
+# @noargs
+function case_composite_yaml_repoint() {
+  new_pair 'composite-yaml-repoint'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  write_composite "${pair_base}" 'action.yaml' "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  write_composite "${pair_head}" 'action.yaml' "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  assert_case 'composite action.yaml repoint fails' "${EXIT_REPOINT}" "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" \
+    "${pair_base}" "${pair_head}"
+}
+
+# @description The shared preset reads tool pins in workflows only, so a
+# renovate comment in a composite action is not held to the preset's shape: the
+# comment below would exit 2 in a workflow.
+# @noargs
+function case_composite_tool_pins_not_read() {
+  new_pair 'composite-tool-pins'
+  write_anchor_pins "${pair_base}" "${pair_head}"
+  write_composite "${pair_head}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  printf '%s\n' "${PRE_COMMIT_COMMENT}" >> "${pair_head}/${COMPOSITE_DIR}/${COMPOSITE}"
+  assert_case 'composite action does not read tool pins' "${EXIT_OK}" "${TWO_PINS_BANNER}" \
+    "${pair_base}" "${pair_head}"
 }
 
 # @description A local composite action has no upstream tag to repoint and must
@@ -738,6 +809,21 @@ function case_git_ref_repoint() {
     "${REPOINT_MSG}: https://github.com/x/y (v1.0.0)" "${repo}" "${HEAD_REF}"
 }
 
+# @description A composite action repoint seen through the git-ref path, whose
+# file list comes from `git ls-tree` rather than a glob.
+# @noargs
+function case_git_ref_composite_repoint() {
+  local repo
+  repo="$(new_git_repo 'git-composite' "actions/checkout@${SHA_A} # v7.0.1" \
+    "https://github.com/x/y|${SHA_B}  # frozen: v1.0.0")"
+  readonly repo
+  write_composite "${repo}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_A} # v7.0.2"
+  commit_all "${repo}" 'composite'
+  write_composite "${repo}" "${COMPOSITE}" "${CACHE_ACTION}@${SHA_B} # v7.0.2"
+  assert_git_case 'git-ref base: composite repoint fails' "${EXIT_REPOINT}" \
+    "${REPOINT_MSG}: ${CACHE_ACTION} (v7.0.2)" "${repo}" "${HEAD_REF}"
+}
+
 # @description An unresolvable base ref is an operational failure, never a
 # clean verdict: a gate that cannot read the base must not report "OK".
 # @noargs
@@ -949,6 +1035,10 @@ function main() {
   case_add_and_remove
   case_rename_hides_repoint
   case_partial_repoint
+  case_composite_repoint
+  case_composite_bump
+  case_composite_yaml_repoint
+  case_composite_tool_pins_not_read
   case_local_action_ignored
   case_unparsable_pin_dies
   case_rev_without_frozen_dies
@@ -975,6 +1065,7 @@ function main() {
   case_tool_version_comment_without_sha_accepted
   case_git_ref_clean
   case_git_ref_repoint
+  case_git_ref_composite_repoint
   case_git_ref_missing_dies
   case_unreadable_base_file
   case_unreadable_head_file

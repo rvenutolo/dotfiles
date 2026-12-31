@@ -680,9 +680,11 @@ requests hard enough to redden the run by itself.
 ### Pin digest provenance
 
 `.dev/check-pin-digest-provenance.sh` is the gate on Renovate's automerge path.
-It diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`),
-every pre-commit `rev:` (`<sha>  # frozen: <version>`) and every annotated tool
-pin's `_SHA256` against the PR's base ref and fails any SHA that moved while
+It diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`) in the
+workflows and in the composite actions at `.github/actions/<name>/action.yml`
+(or `action.yaml`), every pre-commit `rev:` (`<sha>  # frozen: <version>`), and
+every annotated tool pin's `_SHA256` in the workflows (the preset reads tool pins
+nowhere else) against the PR's base ref and fails any SHA that moved while
 its version label did not — a repointed released tag or a re-uploaded release
 asset, which no legitimate release produces. On the PR side it also exits 2 for
 a tool pin shaped so Renovate would skip it: anything outside the preset's
