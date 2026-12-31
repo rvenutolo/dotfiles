@@ -622,7 +622,9 @@ than by the repo they come from:
   the `--self-test` table built into `exact_dot_etc/executable_nix-setcap.tmpl`,
   rendered first like the Claude config script. `find-etc-symlinks-test` runs
   `.dev/find-etc-symlinks.test.sh`, which runs a copy of `find-etc-symlinks`
-  from another directory against a stub `find-symlinks`. `ssh-add-unlock-test`
+  from another directory against a stub `find-symlinks`.
+  `profile-data-dirs-test` runs `.dev/profile-data-dirs.test.sh`, which renders
+  `profile.sh` and checks the `XDG_DATA_DIRS` it exports. `ssh-add-unlock-test`
   runs `.dev/ssh-add-unlock.test.sh`, which runs `ssh-add-unlock` with stub
   `ssh-add`, `ssh-keygen`, and askpass commands. `vpn-dns-fix-test` runs
   `.dev/network-manager-vpn-dns-fix.test.sh`, which renders the

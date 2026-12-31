@@ -257,9 +257,8 @@ function desktop_for_bin() {
 }
 
 # @description Fill app_dirs with the applications directory of every XDG data
-# directory. DEFAULT_DATA_DIRS is always included: profile.sh prepends to
-# XDG_DATA_DIRS, so where the session leaves it unset the result can lack the
-# system directories.
+# directory. DEFAULT_DATA_DIRS is always included, because a session can set
+# XDG_DATA_DIRS to a list without the system directories.
 # @arg $1 data_home The user data directory (XDG_DATA_HOME).
 # @arg $2 data_dirs Colon-separated data directories (XDG_DATA_DIRS).
 # @set app_dirs The directories to search.
