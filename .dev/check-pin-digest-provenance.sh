@@ -19,8 +19,8 @@
 # the quarantine instantly. Renovate's own docs say so outright: "Datasources
 # whose timestamps reflect when the matched version was first released (such as
 # github-tags for digest-pinned GitHub Actions) cannot detect re-published
-# content." With renovate.json5 set to automerge everything, this PR-time diff
-# is the only automated gate standing on that path.
+# content." With .github/renovate.json5 set to automerge everything, this
+# PR-time diff is the only automated gate standing on that path.
 #
 # Pre-commit revs are covered for a stronger reason than the actions are: a
 # hook executes on the developer's machine at commit time with access to
