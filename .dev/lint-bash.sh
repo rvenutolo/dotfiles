@@ -219,5 +219,6 @@ for arg in "$@"; do
   esac
 done
 readonly format
+set -- "${paths[@]}"
 
-main "${paths[@]}"
+main "$@"

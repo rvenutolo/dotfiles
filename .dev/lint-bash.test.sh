@@ -421,6 +421,11 @@ function main() {
     suite::report '--format names the file shfmt failed on' 'false' "err=${err}"
   fi
 
+  add_fixture 'bin/my tool' "${BASH_SHEBANG}"$'\n# ID: spaced'
+  run_lint "${CI_UNSET}" --format 'bin/my tool'
+  expect_equal '--format with a path containing a space formats only that file' "${EXIT_OK} shfmt spaced" \
+    "${status} ${linted}"
+
   run_lint "${CI_UNSET}" --bogus
   expect 'an unknown option exits 2' "${EXIT_CANNOT_RUN}" '' 'tool'
   if [[ "${err}" == *'usage: '* ]]; then
