@@ -1,52 +1,69 @@
-# Hook types that installing without --hook-type sets up.
-default_install_hook_types: [pre-commit, commit-msg]
+# Every hook is `language: system`, or a pre-commit built-in, and runs inside
+# the Nix dev shell, which supplies its tool at the version flake.lock pins:
+# .githooks/ and CI both start pre-commit through .dev/in-devshell.sh.
+#
 # A hook without `stages` would otherwise run at commit-msg too, on the message
 # file.
 default_stages: [pre-commit]
 repos:
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+  - repo: local
     hooks:
       - id: end-of-file-fixer
+        name: fix end of files
+        language: system
+        entry: end-of-file-fixer
+        types: [text]
         exclude: '(^|/)encrypted_[^/]*$|\.age$'
       - id: trailing-whitespace
+        name: trim trailing whitespace
+        language: system
+        entry: trailing-whitespace-fixer
         args: [--markdown-linebreak-ext=md]
+        types: [text]
         exclude: '(^|/)encrypted_[^/]*$|\.age$'
       - id: check-yaml
+        name: check yaml
+        language: system
+        entry: check-yaml
+        types: [yaml]
         exclude: '\.tmpl$'
       - id: check-added-large-files
+        name: check for added large files
+        language: system
+        entry: check-added-large-files
       - id: check-shebang-scripts-are-executable
+        name: check that scripts with shebangs are executable
+        language: system
+        entry: check-shebang-scripts-are-executable
+        types: [text]
         # Sourced files keep their shebang only as an editor hint, and
         # templates are rendered by chezmoi rather than run from the source.
         exclude: '^dot_config/exact_bash/|^dot_config/[^/]*\.sh$|^\.dev/[^/]*\.bash$|\.tmpl$'
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
-    hooks:
       - id: gitleaks
-  - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c  # frozen: 0.40.0
-    hooks:
+        name: Detect hardcoded secrets
+        # Reads staged changes, so it finds nothing in a CI checkout. The CI
+        # lint job scans the history as its own step.
+        language: system
+        entry: gitleaks git --pre-commit --redact --staged --verbose
+        pass_filenames: false
       - id: check-jsonschema
         name: validate .chezmoidata.yaml against schema
+        language: system
+        entry: check-jsonschema
+        args: [--schemafile, .chezmoidata.schema.json, .chezmoidata.yaml]
+        types_or: [json, yaml]
         files: '^\.chezmoidata\.(yaml|schema\.json)$'
         pass_filenames: false
-        args: [--schemafile, .chezmoidata.schema.json, .chezmoidata.yaml]
-  - repo: https://github.com/crate-ci/typos
-    rev: 530a344fe896d73d3051f14d9985d10463c95fba  # frozen: v1.53.0
-    hooks:
       - id: typos
-        # args: [] overrides the upstream default of [--write-changes], which
-        # REWRITES FILES IN PLACE. That default is not a theoretical hazard: a
-        # trial run of it on this repo renamed `extra-substituters` to
-        # `extra-substitutes` in two Nix configs, rewrote a real domain in a
-        # WebFetch permission, renamed the Siduction distro, and inserted a
-        # character into age ciphertext. Never remove this line.
-        #
-        # Hook id is `typos` (language: python, prebuilt binary), NOT
-        # `typos-src`, which is language: rust and compiles from source.
+        name: typos
+        # Never add --write-changes: it rewrites files in place, and a
+        # "correction" inside a Nix option name, a domain, or age ciphertext
+        # breaks it.
         #
         # Word allow-list lives in .typos.toml.
-        args: []
+        language: system
+        entry: typos
+        types: [text]
         # The ciphertext exclusion has to be here, not only in .typos.toml:
         # that file's files.extend-exclude is applied while typos WALKS a tree,
         # and pre-commit passes filenames explicitly, which bypasses the walk.
@@ -54,38 +71,48 @@ repos:
         # It keys on chezmoi's encrypted_ prefix as well as the .age suffix,
         # because the exact_git/encrypted_*.private.tmpl files carry no .age.
         exclude: '(^|/)encrypted_[^/]*$|\.age$'
-  - repo: https://github.com/rhysd/actionlint
-    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
-    hooks:
       - id: actionlint
+        name: Lint GitHub Actions workflow files
         # Lints .github/workflows/*.yaml: schema, expression syntax, and
         # matrix / needs wiring. Via shellcheck on PATH it also lints the
         # embedded `run:` scripts, which the lint-bash hook cannot see (it
         # lints files whose first line is a shell shebang).
         # NOTE: actionlint SILENTLY SKIPS the shellcheck pass when the binary
-        # is absent — exit 0, no warning — so a green run would not prove that
-        # coverage exists. The CI lint job asserts shellcheck's presence.
-  - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 9cd5af5db9baff27748b7a2c4acc190d6a8fe4ea  # frozen: 45.16.2
-    hooks:
+        # is absent. The check-devshell hook fails when shellcheck is missing
+        # from the shell.
+        language: system
+        entry: actionlint
+        types: [yaml]
+        files: ^\.github/workflows/
       - id: renovate-config-validator
+        name: renovate-config-validator
         # Validates .github/renovate.json5. Without this, a typo in a manager
         # name or a broken matchStrings regex fails nothing — Renovate just
         # stops proposing those updates and the pinned externals go stale.
-        # language: node with language_version: lts, so pre-commit provisions
-        # its own Node; no actions/setup-node needed in the lint job.
-  - repo: local
-    hooks:
+        language: system
+        entry: renovate-config-validator
+        files: '(^|/).?renovate(?:rc)?(?:\.json[c5]?)?$'
+      - id: nixfmt
+        name: check the format of flake.nix
+        language: system
+        entry: nixfmt --check
+        files: '^flake\.nix$'
+      - id: check-devshell
+        name: check that the dev shell matches its tool list
+        # always_run, because the packages, the tool list, and any template can
+        # change the result.
+        language: system
+        entry: .dev/check-devshell.sh
+        always_run: true
+        pass_filenames: false
       - id: lint-bash
         name: shellcheck and shfmt every bash and sh file
         # Runs on any text change and lints the whole repository: the script
         # picks shell files by shebang (rendering templates first) and exits 2
         # when it finds none, which it can only do when given no file names.
-        # The python environment supplies the pinned shellcheck and shfmt
-        # binaries; Renovate bumps both pins here. verbose shows the CI skip
-        # warnings for templates that need an age identity.
-        language: python
-        additional_dependencies: ['shellcheck-py==0.12.0.1', 'shfmt-py==4.3.0']
+        # verbose shows the CI skip warnings for templates that need an age
+        # identity.
+        language: system
         entry: .dev/lint-bash.sh
         types: [text]
         pass_filenames: false
@@ -116,6 +143,24 @@ repos:
         entry: .dev/shared-libraries.test.sh
         language: system
         files: ^\.dev/[^/]*\.(bash|sh)$
+        pass_filenames: false
+      - id: check-devshell-test
+        name: check-devshell test suite
+        entry: .dev/check-devshell.test.sh
+        language: system
+        files: ^(\.dev/(log|suite)\.bash|\.dev/check-devshell(\.test)?\.sh)$
+        pass_filenames: false
+      - id: in-devshell-test
+        name: in-devshell wrapper test suite
+        entry: .dev/in-devshell.test.sh
+        language: system
+        files: ^(\.dev/(log|suite)\.bash|\.dev/in-devshell(\.test)?\.sh)$
+        pass_filenames: false
+      - id: githooks-test
+        name: tracked git hooks test suite
+        entry: .dev/githooks.test.sh
+        language: system
+        files: ^(\.dev/(log|suite)\.bash|\.dev/githooks\.test\.sh|\.dev/activate-githooks\.sh|\.githooks/.*)$
         pass_filenames: false
       - id: check-paths-test
         name: check-paths test suite
@@ -191,32 +236,12 @@ repos:
         # `docker://` refs have no `@ref` and are untouched. A commented-out
         # `uses: ...@v1` is flagged too — deliberate, so a stale line cannot be
         # uncommented back into an unpinned action.
-        # .github/actions/ is matched pre-emptively; no composite actions exist yet.
-      - id: no-unpinned-precommit-revs
-        name: forbid tag-pinned pre-commit revs (use commit SHAs)
+      - id: local-hooks-only
+        name: forbid remote pre-commit hooks (use the dev shell's tools)
         language: pygrep
-        entry: '^\s*rev:(?![ \t]*[0-9a-fA-F]{40}([ \t]|$))'
+        entry: '^\s*-?\s*repo:(?!\s*local\s*$)'
         files: '^\.pre-commit-config\.yaml$'
-        # The whitespace after `rev:` lives INSIDE the lookahead on purpose.
-        # Written as `rev:\s*(?!...)` the \s* backtracks to zero width, the
-        # lookahead then inspects the space instead of the SHA, and every
-        # correctly pinned line gets flagged. Unit-tested both ways.
-        #
-        # Same supply-chain policy as no-unpinned-actions above, applied to
-        # this file. Arguably the more important of the two: hooks execute on
-        # the developer's machine at commit time with access to ~/.keys and
-        # ~/.ssh, whereas an action runs in a disposable runner.
-        #
-        # Regenerate a rev with:
-        #   git ls-remote <repo> refs/tags/<tag> 'refs/tags/<tag>^{}'
-        # taking the ^{} (dereferenced) SHA when the tag is annotated.
-        #
-        # Do NOT use bare `pre-commit autoupdate --freeze` to maintain these.
-        # It resolves each repo via `git describe` against the default branch,
-        # so a release tagged off-mainline is invisible to it — as of 2026-08
-        # that silently DOWNGRADES gitleaks v8.30.1 (lightweight tag, not
-        # reachable from main) to v8.30.0, four months older. Renovate owns
-        # these bumps; see .github/renovate.json5.
+        # A remote hook would carry its own tool pin beside flake.lock.
       - id: pin-digest-provenance-test
         name: self-test the pin digest provenance gate
         language: system
@@ -239,12 +264,6 @@ repos:
         entry: bash .chezmoiscripts/run_after_50-set-xdg-defaults.sh --self-test
         language: system
         files: ^\.chezmoiscripts/run_after_50-set-xdg-defaults\.sh$
-        pass_filenames: false
-      - id: pre-commit-hooks-self-test
-        name: pre-commit hooks repair self-test
-        entry: bash .chezmoiscripts/run_after_60-repair-pre-commit-hooks.sh --self-test
-        language: system
-        files: ^\.chezmoiscripts/run_after_60-repair-pre-commit-hooks\.sh$
         pass_filenames: false
       - id: claude-config-apply-self-test
         name: claude-config apply self-test

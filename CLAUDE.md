@@ -220,7 +220,7 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
 - `.chezmoi.toml.tmpl` — config rendered into `~/.config/chezmoi/chezmoi.toml` on init; defines host facts and age encryption identity/recipient
 - `.chezmoiexternal.toml.tmpl` — external resources (files / git-repos / archives) chezmoi fetches and places under target paths; `refreshPeriod` controls TTL. Cache lives at `~/.cache/chezmoi/`; `chezmoi apply --refresh-externals` forces refetch
   Third-party entries are **pinned to commit SHAs** (supply-chain policy — the
-  same one that governs `.github/workflows/` and `.pre-commit-config.yaml`):
+  same one that governs `.github/workflows/` and `.github/actions/`):
   each carries a `# renovate:` comment that Renovate's regex manager uses to
   propose SHA bumps. Tracking a moving branch is allowed only with a justifying comment.
   Pinned URLs are immutable, so pinned entries use `refreshPeriod = '0'`; a SHA
@@ -244,15 +244,18 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   documented in that repo's `docs/preset.md`, and is not restated here.
   This repo adds only what it needs:
 
-  - `enabledManagers`: `github-actions`, `pre-commit` and `custom.regex`.
-    Everything else in the tree is chezmoi source state, not a manifest.
+  - `enabledManagers`: `github-actions`, `nix` (which refreshes `flake.lock`),
+    and `custom.regex`. Everything else in the tree is chezmoi source state, not
+    a manifest. The preset gives lock file maintenance no release age, so a
+    `flake.lock` refresh automerges on green CI without the 7-day wait.
   - The regex manager for the externals' `# renovate:` comments.
   - A 0-day release age for the externals only (below).
 
-  The preset also updates the annotated tool pins in `ci.yaml` (`chezmoi`,
-  `pre-commit`): a `# renovate:` comment directly above a
-  `<NAME>_VERSION:` line, with an optional `<NAME>_SHA256:` line directly
-  under it. With the sha256 line, Renovate bumps both together.
+  The preset also updates any annotated tool pin a workflow carries: a
+  `# renovate:` comment directly above a `<NAME>_VERSION:` line, with an
+  optional `<NAME>_SHA256:` line directly under it. With the sha256 line,
+  Renovate bumps both together. A tool that hooks or `.dev/` scripts use goes in
+  `flake.nix` instead, so that `flake.lock` stays its only pin.
 
   One update class needs a gate rather than a policy: a `digest` bump on an
   already-pinned action means the upstream tag was repointed to different code
@@ -276,38 +279,32 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   head. Each upstream commit restarts the clock and there is no older version
   to fall back to, so an active upstream never ages a week. Do not re-add a
   release age for externals without solving that. The file condition matters:
-  the preset's tool-pin manager also reports as `custom.regex`, and the CI tool
-  pins keep the 7-day wait.
+  the preset's tool-pin manager also reports as `custom.regex`, and a CI tool
+  pin keeps the 7-day wait.
 
-  The lint job does **not** use `pre-commit/action`. It runs `pre-commit`
-  directly behind an `actions/cache` step whose `restore-keys` supplies a
-  prefix fallback. That action keys its cache on python version + a hash of
-  `.pre-commit-config.yaml` and offers no fallback, so any edit to that file is
-  a total miss that rebuilds every hook environment (~2m). Renovate `rev:`
-  bumps touch precisely that file, making it the most common PR here. Keep the
-  `restore-keys` line and keep `pre-commit gc` — without the prune, a cache
-  that is never invalidated grows an environment for every rev ever pinned.
+  The lint job checks the commit message lengths of a pull request, runs
+  `chezmoi init`, checks that the dev shell activated the git hooks, then runs
+  `pre-commit run --all-files` and `gitleaks git` over the whole history. It
+  runs those tools through `.dev/in-devshell.sh`, as a local commit does, so
+  both judge alike. The history scan exists because the gitleaks hook reads
+  staged changes, and a CI checkout has none.
 
-  The cache step is split into `actions/cache/restore` and
-  `actions/cache/save`, and the save step runs only when `github.ref` is
-  `refs/heads/main`. A cache is scoped to the ref that saved it, so one saved
-  by a pull request serves only that PR while still counting against the
-  repository's 10 GB limit. Gate saves on the ref, never on the event: an
-  event gate still saves from a `workflow_dispatch` on a feature branch.
+  The render jobs put the flake's `chezmoi` on `PATH` and otherwise run outside
+  the dev shell, because they imitate a host.
+- `.github/actions/setup/action.yml` — the composite action that installs Nix
+  and restores the Nix store cache, which holds the dev shell. The render jobs
+  turn the cache off with `store-cache: 'false'`, because they need only
+  `chezmoi`.
 
-  `chezmoi` is installed from a pinned upstream release binary, verified
-  against a `sha256` recorded in the workflow; nothing is piped from an install
-  script into a shell, and nothing is built with `go install`. Renovate updates
-  the version and its sha256 together. Keep the sha256 line directly under its
-  version line: separated, Renovate stops seeing it and the provenance gate
-  fails the PR. `CHEZMOI_VERSION` must stay at or above `.chezmoiversion`.
+  The cache is saved only when `github.ref` is `refs/heads/main`. A cache is
+  scoped to the ref that saved it, so one saved by a pull request serves only
+  that PR while still counting against the repository's 10 GB limit. Gate saves
+  on the ref, never on the event: an event gate still saves from a
+  `workflow_dispatch` on a feature branch.
 
-  `shellcheck` and `shfmt` are pinned once, as `shellcheck-py==` and
-  `shfmt-py==` in the `lint-bash` hook's `additional_dependencies` in
-  `.pre-commit-config.yaml`. pre-commit installs both into the hook's python
-  environment, so local commits and CI lint with the same versions, and
-  Renovate's `pre-commit` manager bumps them. The CI lint job still asserts a
-  system `shellcheck` for actionlint (below).
+  Everything not rooted is garbage-collected before the save, so the cache does
+  not grow with each `flake.lock` bump. Keep the `nix develop --profile` step:
+  it roots the dev shell, and without it the collection would empty the cache.
 - `.chezmoiignore` — paths in source state that should NOT be applied (`README.md`, `TODO`, `age.key.ENCRYPTED`), and `.config/claude`, which a second chezmoi instance owns (see "Claude Config")
 - `.chezmoiremove` — a templated list of target paths chezmoi deletes on apply, without a prompt. It must never list anything under `.config/claude` (see "Claude Config")
 - `.chezmoiscripts/` — host-bootstrap scripts (package install, key fetch). `run_onchange_before_00-install-packages.sh.tmpl` is the entry point that installs `age curl git jq openssh-client` via `apt-get` / `dnf` / `pacman`, upgrading the system unattended first
@@ -433,8 +430,7 @@ deliberate always-run scripts (`run_before_02-validate-env.sh.tmpl`, a
 preflight that re-checks the baked distro flags;
 `run_after_50-set-xdg-defaults.sh`, which re-reads the runtime
 `$BROWSER` / `$TERMINAL` / `$FILE_MANAGER` / `$VISUAL` on every apply;
-`run_after_60-repair-pre-commit-hooks.sh`, which repairs this repo's git
-hooks; `run_after_70-apply-claude-config.sh.tmpl`, which applies the
+`run_after_70-apply-claude-config.sh.tmpl`, which applies the
 Claude config instance; and `run_after_80-import-atuin-history.sh`, which
 imports bash history into atuin once per host behind a marker file) always
 report as pending, so
@@ -518,6 +514,25 @@ bash or POSIX sh shebang, rendering templates first (`just lint` is the
 shortcut). It skips chezmoi `symlink_` sources, and under `CI=true` it skips,
 with a warning, templates that call the `decrypt` template function. It exits 2
 when git fails, a file cannot be read or rendered, or no shell file is found.
+With `--format` it rewrites those files in place with `shfmt` instead, templates
+excepted (`just fmt` is the shortcut).
+
+### Nix dev shell
+
+- `.dev/in-devshell.sh <command> [args...]` runs a command inside the dev shell
+  that `flake.nix` defines, with `flake.lock` as the version pin. The
+  environment is wiped except for a short list of variables, so a tool the flake
+  does not declare is missing instead of coming from the host. It exits with the
+  command's status, or 2 when no command is given or `nix` is missing.
+- `.dev/check-devshell.sh`, run through that wrapper, fails unless the packages
+  in `flake.nix` and the tools in `.dev/required-tools` account for each other,
+  `PATH` holds only Nix store directories, `PYTHONPATH` is unset, and no program
+  a template looks up with `lookPath` is in the shell. It exits 1 on a violation
+  and 2 when it cannot run.
+- To give a hook or script a new tool, add its package to `flake.nix` and the
+  tool to `.dev/required-tools`. Never add a program that a template looks up
+  with `lookPath`: with the shell loaded by direnv, `chezmoi apply` run inside
+  the repo would render that template differently than it does elsewhere.
 
 ### Shared libraries in `.dev/`
 
@@ -543,24 +558,27 @@ All other rules — quoting, `${var}` braces, `function` keyword, `[[ ]]`, long 
 
 ### Pre-commit hooks
 
-Install once per clone with `pre-commit-install` (from the personal scripts
-repo; `just hooks` is the shortcut). Plain `pre-commit install` from Nix bakes
-`/nix/store` paths into the hook, which stops every commit once a garbage
-collection removes that `pre-commit` build. `pre-commit-install` rewrites the
-hook to find `bash` and `pre-commit` on `PATH`, and repairs a hook that is already
-stale. Two things redo that repair, so a plain `pre-commit install` or a host
-that has never run the script cannot leave the hook broken:
-`.chezmoiscripts/run_after_60-repair-pre-commit-hooks.sh` on every
-`chezmoi apply` (self-contained, because the scripts repo is not on every
-host), and `home-manager-maintenance`, which repairs every repo under the
-projects dirs right before it collects garbage. Both the
-`home-manager-cleanup` user timer and `home-manager-update` go through
-`home-manager-maintenance`, so both garbage-collection paths these hosts use
-repair first (topgrade's own Nix cleanup is NixOS-only). CI runs the identical config, so a
-commit that passes locally passes the lint job.
+Activate them once per clone with `direnv allow`, or with
+`nix develop --command true`. Entering the dev shell runs
+`.dev/activate-githooks.sh`, which sets the clone's `core.hooksPath` to
+`.githooks`. The tracked `.githooks/pre-commit` and `.githooks/commit-msg` run
+`pre-commit` through `.dev/in-devshell.sh`, and CI runs the identical config the
+same way, so a commit that passes locally passes the lint job.
 
-The hooks in `.pre-commit-config.yaml`, grouped by what they are for rather
-than by the repo they come from:
+- `core.hooksPath` applies to every worktree of the clone, and each worktree runs
+  the hooks from its own checkout. A branch without `.githooks/` runs no hooks,
+  and git says nothing about it; CI still checks its PR.
+- direnv's permission is per worktree: a new linked worktree reports
+  `.envrc is blocked` until it gets its own `direnv allow`. Its commits run every
+  hook either way.
+- Run the hooks by hand with `.dev/in-devshell.sh pre-commit run --all-files`.
+  Run outside the shell, a hook takes its tool from the host or fails, and
+  `check-devshell` always fails.
+- `pre-commit install` refuses to run while `core.hooksPath` is set, and nothing
+  here needs it.
+
+Every hook in `.pre-commit-config.yaml` sits under `repo: local`, so its tool
+comes from the dev shell. Grouped by what they are for:
 
 - **Shell** — `lint-bash` runs `.dev/lint-bash.sh` over the whole repository
   whenever a text file changes (see Scripts above); it takes no file names, so
@@ -581,17 +599,19 @@ than by the repo they come from:
   line; the check runs on local commits. `no-source-names-in-ignore` rejects
   source-state names (`dot_`, `private_`, and the other prefixes) in
   `.chezmoiignore` and `.chezmoiremove`, which match target paths.
-- **Supply chain** — `no-unpinned-actions`, `no-unpinned-precommit-revs` and
-  `check-renovate-digests` keep actions, `rev:`s and externals on commit SHAs
-  with a `# renovate:` comment.
+- **Supply chain** — `no-unpinned-actions` keeps actions on commit SHAs,
+  `check-renovate-digests` keeps externals on commit SHAs with a `# renovate:`
+  comment, and `local-hooks-only` rejects any `repo:` but `local`, because a
+  remote hook would carry its own tool pin beside `flake.lock`.
+- **Nix** — `check-devshell` runs `.dev/check-devshell.sh` (see Nix dev shell
+  above) on every commit, and `nixfmt` checks the format of `flake.nix`.
 - **Commit messages** — `check-commit-message-length` rejects a message over 200
   lines, which is a drafting accident rather than prose. It is the only
   `commit-msg` hook: `default_stages: [pre-commit]` keeps the others from
-  running on the message file. A clone needs `pre-commit-install` rerun to gain
-  a hook type it was not installed with. On a pull request the CI lint job runs
+  running on the message file. On a pull request the CI lint job runs
   `.dev/check-commit-message-length.sh --range` over the PR's commits, which
-  covers clones without the hook; that is why its checkout uses
-  `fetch-depth: 0`.
+  covers clones without the hook. That check and the gitleaks history scan are
+  why its checkout uses `fetch-depth: 0`.
 - **CI plumbing** — `actionlint` and `renovate-config-validator` (see below;
   nothing else validates either file).
 - **Local test suites** — `pin-digest-provenance-test` runs
@@ -601,11 +621,9 @@ than by the repo they come from:
   `shared-libraries-test` runs `.dev/shared-libraries.test.sh`, the suite for
   the libraries in `.dev/`, `check-commit-message-length-test` runs
   `.dev/check-commit-message-length.test.sh`,
-  and `xdg-defaults-self-test`,
-  `pre-commit-hooks-self-test`, `claude-config-apply-self-test`, and
+  and `xdg-defaults-self-test`, `claude-config-apply-self-test`, and
   `atuin-import-self-test` run the `--self-test` tables built into
   `.chezmoiscripts/run_after_50-set-xdg-defaults.sh`,
-  `.chezmoiscripts/run_after_60-repair-pre-commit-hooks.sh`,
   `.chezmoiscripts/run_after_70-apply-claude-config.sh.tmpl` (rendered through
   `chezmoi execute-template` first, because it is a template), and
   `.chezmoiscripts/run_after_80-import-atuin-history.sh`.
@@ -635,20 +653,23 @@ than by the repo they come from:
   encrypted list, so it runs in CI and never decrypts, and runs it against a
   stub `resolvectl`. `symlink-target-scripts-test` runs
   `.dev/symlink-target-scripts.test.sh`, which runs the micro buffers and AWS
-  cache directory scripts under a scratch `HOME`. These are the
-  repo's own tests, not third-party linters; a change to any of these scripts
-  that breaks its suite fails the commit.
+  cache directory scripts under a scratch `HOME`. `in-devshell-test` runs
+  `.dev/in-devshell.test.sh`, the suite for the Nix dev shell wrapper, with a
+  stub `nix`. `check-devshell-test` runs `.dev/check-devshell.test.sh`, the
+  suite for the dev shell check, against scratch package directories.
+  `githooks-test` runs `.dev/githooks.test.sh`, which activates the tracked git
+  hooks in a scratch repository and commits there with a stub
+  `.dev/in-devshell.sh`. These are the repo's own tests, not third-party linters;
+  a change to any of these scripts that breaks its suite fails the commit.
 
 Keep this list in step with the file: a hook nobody knows about is one nobody
 maintains.
 
-The `typos` hook carries two settings that must not be removed:
+Two things about the `typos` hook must stay as they are:
 
-- **`args: []`** overrides the upstream default of `[--write-changes]`, which
-  rewrites files in place. That default was trialled against this repo and
-  renamed `extra-substituters` to `extra-substitutes` in two Nix configs,
-  rewrote a real domain in a `WebFetch` permission, renamed the Siduction
-  distro in neofetch's table, and inserted a character into age ciphertext.
+- **No `--write-changes`.** It rewrites files in place, and a "correction" inside
+  a Nix option name such as `extra-substituters`, a domain, or age ciphertext
+  breaks it.
 - **`exclude: '(^|/)encrypted_[^/]*$|\.age$'`** — skips all age ciphertext,
   matched by chezmoi's `encrypted_` prefix as well as the `.age` suffix,
   because the `exact_git/encrypted_*.private.tmpl` files carry no `.age`. The
@@ -657,19 +678,14 @@ The `typos` hook carries two settings that must not be removed:
   The globs stay as the backstop for direct CLI runs; the hook-level exclude is
   what actually takes effect.
 
-Use hook id `typos` (a prebuilt binary), never `typos-src` (compiles from
-source). Word exceptions live in `.typos.toml`, named with a leading dot so
+Word exceptions live in `.typos.toml`, named with a leading dot so
 chezmoi ignores it — `_typos.toml` is read by the same tool but would be
 applied to the target as `~/_typos.toml`.
-
-**Trialling a hook with `pre-commit try-repo` is not read-only.** It runs the
-hook with its upstream `args:`, so a fixer hook fixes. Trial on a clean tree
-you are ready to `git restore`, or invoke the underlying tool directly.
 
 ### Scheduled link checking
 
 `.github/workflows/link-check.yaml` runs lychee weekly (Mondays 06:00 UTC) and
-on `workflow_dispatch`, over the markdown files, `.pre-commit-config.yaml`, and
+on `workflow_dispatch`, over the markdown files and
 `.chezmoiexternal.toml.tmpl`. **Keep it off the PR path.** It needs the network
 and fails for reasons unrelated to the commit under test, which would make an
 otherwise hermetic CI run flaky; link rot also arrives without a commit, so a
@@ -682,18 +698,17 @@ requests hard enough to redden the run by itself.
 `.dev/check-pin-digest-provenance.sh` is the gate on Renovate's automerge path.
 It diffs every GitHub Actions pin (`uses: owner/repo@<sha> # <version>`) in the
 workflows directly under `.github/workflows/` and in every `action.yml` or
-`action.yaml` at any depth under `.github/actions/`, every pre-commit `rev:`
-(`<sha>  # frozen: <version>`), and every annotated tool pin's `_SHA256` in the
-workflows (the preset reads tool pins nowhere else) against the PR's base ref
-and fails any SHA that moved while its version label did not — a repointed
-released tag or a re-uploaded release asset, which no legitimate release
-produces. On the PR side it also exits 2 for a tool pin shaped so Renovate would
-skip it: anything outside the preset's exact grammar (single spaces in the
-comment, only `versioning=` after `depName`, lowercase hex, no CRLF), a
-`_SHA256` line not directly under its `_VERSION` line, or a comment after a
-`_VERSION` value with a `_SHA256` under it, which Renovate reads as a
-version-only pin. A comment after a `_SHA256` value is fine. The base side is
-not shape-checked, so a PR that reshapes a pin can land. It exists because
+`action.yaml` at any depth under `.github/actions/`, and every annotated tool
+pin's `_SHA256` in the workflows (the preset reads tool pins nowhere else)
+against the PR's base ref and fails any SHA that moved while its version label
+did not — a repointed released tag or a re-uploaded release asset, which no
+legitimate release produces. On the PR side it also exits 2 for a tool pin
+shaped so Renovate would skip it: anything outside the preset's exact grammar
+(single spaces in the comment, only `versioning=` after `depName`, lowercase
+hex, no CRLF), a `_SHA256` line not directly under its `_VERSION` line, or a
+comment after a `_VERSION` value with a `_SHA256` under it, which Renovate reads
+as a version-only pin. A comment after a `_SHA256` value is fine. The base side
+is not shape-checked, so a PR that reshapes a pin can land. It exists because
 `minimumReleaseAge` is blind to exactly that shape (see the Renovate note
 above); with every update type automerging, this is the only automated check
 standing between a repointed tag and `main`.
@@ -744,32 +759,12 @@ Two hooks lint the CI plumbing itself:
   matrix/`needs` wiring) and shellchecks the embedded `run:` scripts, which
   the `lint-bash` hook cannot reach because it lints whole shell files.
   The embedded-script pass runs **only when `shellcheck` is on `PATH`** —
-  actionlint skips it silently and still exits 0 otherwise, so the CI lint job
-  asserts `shellcheck --version` before running pre-commit. Keep that step.
+  actionlint skips it silently and still exits 0 otherwise. The dev shell
+  supplies it, and `check-devshell` fails when it is missing.
 - **renovate-config-validator** — validates `.github/renovate.json5`. Nothing
   else does: a typo in a manager name or a broken `matchStrings` regex fails
   no build, it just makes Renovate stop proposing those updates while the
   pinned externals quietly go stale.
-
-`rev:` bumps automerge along with everything else (see the Renovate note
-under `.github/workflows/ci.yaml` above) once the 7-day release age has passed
-and CI is green, in the preset's weekly batch.
-
-Every `rev:` in `.pre-commit-config.yaml` is a **40-hex commit SHA** with the
-version in a trailing `# frozen:` comment, under the same supply-chain policy
-as GitHub Actions and externals — and for a stronger reason: hooks execute on
-the developer's machine at commit time with access to `~/.keys` and `~/.ssh`,
-where an action only ever runs in a disposable runner. The
-`no-unpinned-precommit-revs` hook stops a tag from creeping back.
-
-**Do not maintain those revs with `pre-commit autoupdate --freeze`.** It picks
-each repo's latest tag via `git describe` against the default branch, so a
-release tagged off-mainline is invisible to it — as of 2026-08 that silently
-*downgrades* gitleaks from v8.30.1 (a lightweight tag on a commit not
-reachable from `main`) to v8.30.0, four months older. Renovate owns these
-bumps; to set one by hand, resolve the tag with
-`git ls-remote <repo> refs/tags/<tag> 'refs/tags/<tag>^{}'` and take the
-dereferenced (`^{}`) SHA when the tag is annotated.
 
 ## When Adding Files
 

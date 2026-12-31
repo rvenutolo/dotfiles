@@ -6,7 +6,7 @@
   // also where a different minimumReleaseAge belongs.
   // Only these managers: everything else in this repo is chezmoi source state,
   // not dependency manifests.
-  enabledManagers: ['github-actions', 'pre-commit', 'custom.regex'],
+  enabledManagers: ['github-actions', 'nix', 'custom.regex'],
   packageRules: [
     // {
     //   description: 'Why this repository needs a different rule',
@@ -18,8 +18,8 @@
       // moment the datasource offers exactly one candidate: that branch's head
       // commit. There is no older version to fall back to, so every new
       // upstream commit restarts the clock, and an active upstream never ages
-      // a week. The file condition keeps the preset's CI tool pins, which also
-      // report as custom.regex, on the 7-day wait.
+      // a week. The file condition keeps any CI tool pin, which the preset's
+      // own manager also reports as custom.regex, on the 7-day wait.
       description: 'No release age for chezmoi externals tracking a branch',
       matchManagers: ['custom.regex'],
       matchFileNames: ['.chezmoiexternal.toml.tmpl'],

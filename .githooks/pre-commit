@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+
+# @description Git pre-commit hook. Runs the hooks in .pre-commit-config.yaml
+# on the content being committed, inside the Nix dev shell. Git runs it from
+# the top of the work tree being committed.
+# @noargs
+# @exitcode 0 every hook passed
+# @exitcode * otherwise the status of pre-commit or of .dev/in-devshell.sh; the
+#   commit is aborted
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 2
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
+readonly REPO_ROOT
+
+# Names the index holding the content being committed, which `git commit -a`
+# and a pathspec commit build apart from the usual one. git can give it relative
+# to this directory, where a hook that changes directory would not find it.
+if [[ -n "${GIT_INDEX_FILE:-}" && "${GIT_INDEX_FILE}" != /* ]]; then
+  export GIT_INDEX_FILE="${PWD}/${GIT_INDEX_FILE}"
+fi
+
+exec "${REPO_ROOT}/.dev/in-devshell.sh" pre-commit run --hook-stage pre-commit

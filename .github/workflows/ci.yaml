@@ -12,93 +12,40 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # One chezmoi pin for every job that installs it. The shared renovate-config
-  # preset reads this annotation and bumps the version and the sha256 together,
-  # so the download stays verified. The version must stay at or above
-  # .chezmoiversion.
-  # renovate: datasource=github-release-attachments depName=twpayne/chezmoi
-  CHEZMOI_VERSION: v2.74.2
-  CHEZMOI_SHA256: 5554b112f18c8f1b9194385950922ee3303703a977f3752d4637d3138516ae05
-
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The commit message check below reads every commit of the PR.
+          # The commit message check below reads every commit of the PR, and
+          # the secret scan reads the whole history.
           fetch-depth: 0
       - name: Check commit message lengths
         # On a pull request HEAD is GitHub's test merge: its first parent is
         # the base branch and its second is the PR's head.
         if: github.event_name == 'pull_request'
         run: .dev/check-commit-message-length.sh --range HEAD^1 HEAD^2
-      - name: Install chezmoi
-        run: |
-          mkdir --parents "$HOME/.local/bin"
-          curl --disable --fail --silent --location --show-error --output /tmp/chezmoi \
-            "https://github.com/twpayne/chezmoi/releases/download/${CHEZMOI_VERSION}/chezmoi-linux-amd64"
-          echo "${CHEZMOI_SHA256}  /tmp/chezmoi" | sha256sum --check --strict
-          install --mode=0755 /tmp/chezmoi "$HOME/.local/bin/chezmoi"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup
       - name: Init chezmoi config (runner hostname -> is_server)
         run: |
           mkdir --parents "$(dirname "$HOME/.local/share/chezmoi")"
           ln --symbolic "$GITHUB_WORKSPACE" "$HOME/.local/share/chezmoi"
-          chezmoi init
-      - name: Verify shellcheck is present (actionlint needs it)
-        # actionlint shellchecks the embedded `run:` scripts only when
-        # shellcheck is on PATH; without it, it skips them and still exits 0.
-        # ubuntu-latest preinstalls it — assert that rather than rely on it
-        # silently, so a runner-image change fails loudly instead of quietly
-        # dropping lint coverage. (The lint-bash hook installs its own pinned
-        # shellcheck, so nothing else here depends on the system one.)
-        run: shellcheck --version
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: setup-python
-        with:
-          python-version: '3.15'
-      - name: Install pre-commit
-        env:
-          # renovate: datasource=pypi depName=pre-commit
-          PRE_COMMIT_VERSION: 4.7.0
-        run: python -m pip install --disable-pip-version-check "pre-commit==${PRE_COMMIT_VERSION}"
-      - name: Restore pre-commit hook environments
-        # Restore and save are split because a cache belongs to the ref that
-        # saved it: one saved by a pull request serves only that PR, yet still
-        # counts against the repository's 10 GB cache limit. Only main saves.
-        id: pre-commit-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pre-commit
-          key: pre-commit-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
-          # The prefix fallback is the whole reason this is not pre-commit/action.
-          # That action keys its cache on the same two inputs but supplies no
-          # restore-keys, so ANY edit to .pre-commit-config.yaml is a total miss
-          # that rebuilds all hook environments from scratch (~2m). Renovate rev
-          # bumps touch exactly that file and are this repo's most common PR.
-          # With the fallback, a bump restores the previous cache and rebuilds
-          # only the environment of the hook whose rev actually changed.
-          restore-keys: |
-            pre-commit-${{ steps.setup-python.outputs.python-version }}-
+          .dev/in-devshell.sh chezmoi init
+      - name: Check that the dev shell activated the git hooks
+        # Entering the shell is all that turns the tracked hooks on in a clone.
+        # If its shellHook broke, new clones would run no hooks, silently.
+        run: |
+          hooks_path="$(git config --get core.hooksPath || true)"
+          if [[ "${hooks_path}" != '.githooks' ]]; then
+            echo "core.hooksPath is '${hooks_path:-unset}', not '.githooks'" >&2
+            exit 1
+          fi
       - name: Run pre-commit
-        run: pre-commit run --all-files --show-diff-on-failure --color=always
-      - name: Prune stale pre-commit hook environments
-        # Runs before the save step below. Without it a restored cache
-        # accumulates the environment of every rev ever pinned here, since
-        # restore-keys means old entries are never evicted by a miss.
-        if: always()
-        run: pre-commit gc
-      - name: Save pre-commit hook environments
-        # Gated on the ref, not the event: an event gate would still save from
-        # a workflow_dispatch on a feature branch. Skipped on an exact hit,
-        # because a cache key is immutable and the save would only warn.
-        if: github.ref == 'refs/heads/main' && steps.pre-commit-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pre-commit
-          key: ${{ steps.pre-commit-cache.outputs.cache-primary-key }}
+        run: .dev/in-devshell.sh pre-commit run --all-files --show-diff-on-failure --color=always
+      - name: Scan the history for secrets
+        # The gitleaks hook reads staged changes, and a CI checkout has none.
+        run: .dev/in-devshell.sh gitleaks git --redact --no-banner --verbose
 
   pin-provenance:
     # The gate on Renovate's automerge path. The shared preset automerges
@@ -138,14 +85,16 @@ jobs:
         host: [redstar, bluestar, silverstar, io]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install chezmoi
+      - uses: ./.github/actions/setup
+        with:
+          # Only chezmoi is needed here, not the dev shell the cache holds.
+          store-cache: 'false'
+      - name: Install the flake's chezmoi
+        # On PATH rather than run through the dev shell: this job renders as a
+        # host would, with the runner's own tools and environment.
         run: |
-          mkdir --parents "$HOME/.local/bin"
-          curl --disable --fail --silent --location --show-error --output /tmp/chezmoi \
-            "https://github.com/twpayne/chezmoi/releases/download/${CHEZMOI_VERSION}/chezmoi-linux-amd64"
-          echo "${CHEZMOI_SHA256}  /tmp/chezmoi" | sha256sum --check --strict
-          install --mode=0755 /tmp/chezmoi "$HOME/.local/bin/chezmoi"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          nix build .#chezmoi --out-link "${RUNNER_TEMP}/chezmoi"
+          echo "${RUNNER_TEMP}/chezmoi/bin" >> "$GITHUB_PATH"
       - name: Become ${{ matrix.host }}
         run: sudo hostnamectl set-hostname '${{ matrix.host }}'
       - name: Init chezmoi config as ${{ matrix.host }}

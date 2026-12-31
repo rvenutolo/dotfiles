@@ -8,9 +8,8 @@
 [files]
 # Encrypted files are base64 ciphertext, so any two-letter run can collide with
 # a dictionary entry. Nine such false hits were flagged before this exclusion.
-# Excluding them is also a safety measure: the hook's upstream default args are
-# --write-changes, and a spell-checker "correcting" ciphertext corrupts it
-# irrecoverably. The hook overrides those args, but the glob is the backstop.
+# Excluding them is also a safety measure: a direct run with --write-changes
+# would "correct" ciphertext, which corrupts it irrecoverably.
 extend-exclude = ["*.age", "encrypted_*"]
 
 [default.extend-words]
