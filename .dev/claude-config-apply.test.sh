@@ -56,7 +56,7 @@ calls=''
 # @set case_home
 function new_case() {
   local -r name="$1"
-  local template_text
+  local template_text rendered_text
   case_home="${tmp_root}/${name}/home"
   mkdir --parents -- "${case_home}"
   template_text="$(< "${TEMPLATE}")"
@@ -66,7 +66,11 @@ function new_case() {
     log::err "cannot render ${TEMPLATE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
-  if grep --quiet --fixed-strings -- "'${HOME}/" "${case_home}/../script.sh"; then
+  # The scratch home is itself under the real one when TMPDIR is, so it is
+  # removed before the search.
+  rendered_text="$(< "${case_home}/../script.sh")"
+  readonly rendered_text
+  if [[ "${rendered_text//"${case_home}"/}" == *"'${HOME}/"* ]]; then
     log::err "the rendered script names the real home directory: ${TEMPLATE}"
     exit "${EXIT_CANNOT_RUN}"
   fi
