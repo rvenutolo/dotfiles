@@ -6,15 +6,20 @@
 # `symlink_` sources hold a link target, not a script, and are skipped. Under
 # CI=true a template that calls the `decrypt` template function is skipped with
 # a warning, because CI has no age identity to render it.
+# With --format it rewrites the shell files in place with shfmt instead, and
+# leaves templates alone, because shfmt cannot parse them unrendered.
 # Runs with no arguments, linting the whole repository, from the lint-bash
-# pre-commit hook and by hand (`just lint`); file arguments lint just those.
-# @arg $@ optional file paths; with none, every git-tracked file is considered
-# @stderr linter output, one `lint failed: <file>` per failing file, and the
-# warnings and errors above
+# pre-commit hook and by hand (`just lint`, and `just fmt` for --format); file
+# arguments restrict it to those.
+# @arg $@ --format, and optional file paths; with no path, every git-tracked
+# file is considered
+# @stdout with --format, the name of each file shfmt changed
+# @stderr linter output, one `lint failed: <file>` or `format failed: <file>`
+# per failing file, and the warnings and errors above
 # @exitcode 0 every shell file passed, or none was among the given files
 # @exitcode 1 one or more files failed shellcheck or shfmt
-# @exitcode 2 could not run: git failed, a file could not be read or rendered,
-# or no shell file is tracked
+# @exitcode 2 could not run: an unknown option, git failed, a file could not be
+# read or rendered, or no shell file is tracked
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
@@ -40,11 +45,12 @@ readonly SHEBANGS=('#!/usr/bin/env bash' '#!/bin/bash' '#!/usr/bin/env sh' '#!/b
 # action; a script's own `age --decrypt` does not match.
 readonly DECRYPT_CALL='(\||\{\{-?|\()\s*decrypt\b'
 readonly SHFMT_ARGS=(--indent 2 --case-indent --binary-next-line --space-redirects)
+readonly USAGE='usage: lint-bash.sh [--format] [file...]'
 
 tmp_dir=''
 first_line=''
 declare -i failures=0
-declare -i linted=0
+declare -i handled=0
 
 # @description Remove the temp directory, if one was made.
 # @noargs
@@ -95,14 +101,26 @@ function lint_content() {
     shellcheck - < "${content}" || failed=1
     shfmt "${SHFMT_ARGS[@]}" --filename "${name}" --diff < "${content}" || failed=1
   fi
-  linted+=1
+  handled+=1
   if ((failed != 0)); then
     log::err "lint failed: ${name}"
     failures+=1
   fi
 }
 
-# @description Lint one file if it is a shell file, rendering a template first.
+# @description Rewrite one shell file in place with shfmt and count a failure.
+# @arg $1 file path to format
+function format_file() {
+  local -r file="$1"
+  handled+=1
+  if ! shfmt --list "${SHFMT_ARGS[@]}" --write -- "${file}"; then
+    log::err "format failed: ${file}"
+    failures+=1
+  fi
+}
+
+# @description Lint or format one file if it is a shell file. A template is
+# rendered and linted, and never formatted.
 # @arg $1 file path to consider
 function consider() {
   local -r file="$1"
@@ -114,6 +132,9 @@ function consider() {
   fi
   case "${file}" in
     *.tmpl)
+      if [[ "${format}" == 'true' ]]; then
+        return
+      fi
       # Render only templates that mention a shebang: rendering the rest would
       # decrypt secrets and call the GitHub API for nothing.
       grep --quiet --fixed-strings "${SHEBANGS[@]/#/--regexp=}" -- "${file}" || status=$?
@@ -143,15 +164,20 @@ function consider() {
       ;;
     *)
       read_first_line "${file}"
-      if is_shell_shebang "${first_line}"; then
+      if ! is_shell_shebang "${first_line}"; then
+        return
+      fi
+      if [[ "${format}" == 'true' ]]; then
+        format_file "${file}"
+      else
         lint_content "${file}" "${file}"
       fi
       ;;
   esac
 }
 
-# @description Lint the given files, or every git-tracked file when none are
-# given, and exit with the outcome.
+# @description Lint or format the given files, or every git-tracked file when
+# none are given, and exit with the outcome.
 # @arg $@ optional file paths
 function main() {
   local -a files
@@ -171,7 +197,7 @@ function main() {
   for file in "${files[@]}"; do
     consider "${file}"
   done
-  if (($# == 0 && linted == 0)); then
+  if (($# == 0 && handled == 0)); then
     log::err 'no tracked shell file found'
     exit "${EXIT_CANNOT_RUN}"
   fi
@@ -180,4 +206,18 @@ function main() {
   fi
 }
 
-main "$@"
+format='false'
+declare -a paths=()
+for arg in "$@"; do
+  case "${arg}" in
+    --format) format='true' ;;
+    -*)
+      log::err "${USAGE}"
+      exit "${EXIT_CANNOT_RUN}"
+      ;;
+    *) paths+=("${arg}") ;;
+  esac
+done
+readonly format
+
+main "${paths[@]}"

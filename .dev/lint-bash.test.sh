@@ -59,6 +59,8 @@ readonly SETUP_CONTENT=$'{{- /* comment */ -}}\n'"${BASH_SHEBANG}"$'\n# ID: setu
 readonly SETUP_LINTED=$'shellcheck setup rendered\nshfmt setup rendered'
 readonly NOTES_PATH='notes.txt'
 readonly BROKEN_TEMPLATE='run_once_x.tmpl'
+# The stub shfmt appends this line to a file it is told to --write.
+readonly FORMAT_MARKER='# FORMATTED'
 
 repo=''
 linted=''
@@ -69,7 +71,9 @@ status=0
 # the file named by its last argument, or stdin when that is not a file, and
 # appends `<tool> <id>` to tmp_root/linted, where id is the fixture's `# ID:`
 # value with ` rendered` added when the content carries RENDER_MARKER. It
-# exits 1 when the content contains FAIL_MARKER. The stub chezmoi drops lines
+# exits 1 when the content contains FAIL_MARKER. The stub shfmt also writes its
+# arguments, one per line, to tmp_root/shfmt-args, and appends FORMAT_MARKER to
+# a file it is passed --write for. The stub chezmoi drops lines
 # that are a whole `{{ ... }}` action and appends RENDER_MARKER; it writes
 # RENDER_NOISE to stderr on success, and RENDER_ERROR and exits 1 when the
 # content contains BREAK_MARKER. It writes its --source value to
@@ -92,8 +96,14 @@ if [[ "\${content}" == *'${RENDER_MARKER}'* ]]; then
   id+=' rendered'
 fi
 printf '%s %s\n' '${tool}' "\${id}" >> '${tmp_root}/linted'
+if [[ '${tool}' == 'shfmt' ]]; then
+  printf '%s\n' "\$@" > '${tmp_root}/shfmt-args'
+fi
 if [[ "\${content}" == *'${FAIL_MARKER}'* ]]; then
   exit 1
+fi
+if [[ " \$* " == *' --write '* ]]; then
+  printf '%s\n' '${FORMAT_MARKER}' >> "\${last}"
 fi
 STUB
     chmod +x -- "${tmp_root}/bin/${tool}"
@@ -215,6 +225,21 @@ function expect() {
     ok='false'
   fi
   suite::report "${name}" "${ok}" "status=${status} want=${want_status} linted=[${linted//$'\n'/; }] err=${err}"
+}
+
+# @description Record a case that passes when two strings are equal.
+# @arg $1 name case name
+# @arg $2 want expected string
+# @arg $3 got actual string
+function expect_equal() {
+  local -r name="$1"
+  local -r want="$2"
+  local -r got="$3"
+  local ok='false'
+  if [[ "${got}" == "${want}" ]]; then
+    ok='true'
+  fi
+  suite::report "${name}" "${ok}" "want=[${want//$'\n'/ | }] got=[${got//$'\n'/ | }] err=${err}"
 }
 
 # @description Run every case, print a summary, and exit non-zero on any failure.
@@ -371,6 +396,38 @@ function main() {
   expect 'args: no bash file among them exits 0' "${EXIT_OK}" '' 'notes'
   run_lint "${CI_UNSET}" 'missing-file'
   expect 'args: unreadable file exits 2' "${EXIT_CANNOT_RUN}" '' ''
+
+  new_repo format "${GIT_INIT}"
+  add_fixture "${TOOL_PATH}" "${TOOL_CONTENT}"
+  add_fixture "${SETUP_PATH}" "${SETUP_CONTENT}"
+  add_fixture 'symlink_dot_link' "${BASH_SHEBANG}"$'\n# ID: link'
+  add_fixture "${NOTES_PATH}" '# ID: notes'
+  : > "${tmp_root}/shfmt-args"
+  run_lint "${CI_UNSET}" --format
+  expect_equal '--format rewrites an extensionless shell file' \
+    "${EXIT_OK}"$'\nshfmt tool\n'"${TOOL_CONTENT}"$'\n'"${FORMAT_MARKER}" \
+    "${status}"$'\n'"${linted}"$'\n'"$(< "${repo}/${TOOL_PATH}")"
+  expect_equal '--format passes shfmt the style the lint checks' \
+    $'--list\n--indent\n2\n--case-indent\n--binary-next-line\n--space-redirects\n--write\n--\n'"${TOOL_PATH}" \
+    "$(< "${tmp_root}/shfmt-args")"
+  expect_equal '--format leaves templates alone' "${SETUP_CONTENT}" "$(< "${repo}/${SETUP_PATH}")"
+
+  add_fixture 'bin/broken' "${BASH_SHEBANG}"$'\n# ID: broken\n'"${FAIL_MARKER}"
+  run_lint "${CI_UNSET}" --format
+  expect '--format reports a shfmt failure' "${EXIT_LINT_FAILED}" $'shfmt broken\nshfmt tool' 'shellcheck'
+  if [[ "${err}" == *'format failed: bin/broken'* ]]; then
+    suite::report '--format names the file shfmt failed on' 'true' ''
+  else
+    suite::report '--format names the file shfmt failed on' 'false' "err=${err}"
+  fi
+
+  run_lint "${CI_UNSET}" --bogus
+  expect 'an unknown option exits 2' "${EXIT_CANNOT_RUN}" '' 'tool'
+  if [[ "${err}" == *'usage: '* ]]; then
+    suite::report 'an unknown option prints the usage line' 'true' ''
+  else
+    suite::report 'an unknown option prints the usage line' 'false' "err=${err}"
+  fi
 
   new_repo ci "${GIT_INIT}"
   add_fixture 'run_once_secret.tmpl' \

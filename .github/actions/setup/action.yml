@@ -1,0 +1,40 @@
+name: setup
+# The caller checks out the repository first: the runner reads this file from
+# the checkout.
+description: Install Nix and, unless told otherwise, restore the dev shell from the Nix store cache.
+inputs:
+  store-cache:
+    description: Whether to restore the Nix store cache, and save it on main. Any value but 'true' turns it off.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
+      with:
+        # Turns off the installer's diagnostics.
+        diagnostic-endpoint: ''
+      env:
+        # Turns off the action's OpenTelemetry export.
+        OTEL_SDK_DISABLED: 'true'
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      if: inputs.store-cache == 'true'
+      with:
+        # A cache belongs to the ref that saved it: one saved by a pull request
+        # serves only that PR, yet still counts against the repository's cache
+        # limit. The gate is on the ref, not the event, because an event gate
+        # would still save from a workflow_dispatch on a feature branch.
+        save: ${{ github.ref == 'refs/heads/main' }}
+        # An exact hit skips the save. Hashing this file too gives a change to
+        # how the cache is built a key of its own.
+        primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', '.github/actions/setup/action.yml') }}
+        restore-prefixes-first-match: nix-${{ runner.os }}-
+        # Collects every path that is not rooted before saving. Otherwise each
+        # flake.lock bump would save the old shell, restored through the prefix
+        # match, beside the new one.
+        gc-max-store-size-linux: 0
+    - name: Root the dev shell so the garbage collection keeps it
+      # `nix develop` alone roots nothing. A profile is a garbage collection
+      # root, and RUNNER_TEMP keeps its symlink out of the checkout.
+      if: inputs.store-cache == 'true'
+      shell: bash
+      run: nix develop --profile "${RUNNER_TEMP}/devshell-profile" --command true

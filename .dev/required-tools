@@ -36,7 +36,7 @@ gitleaks
 grep
 # The nixfmt hook.
 nixfmt
-# .dev/check-commit-message-length.test.sh.
+# .githooks/pre-commit.
 pre-commit
 # Every script in .dev/. The rest of coreutils comes in the same package.
 realpath

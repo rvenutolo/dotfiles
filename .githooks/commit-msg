@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+
+# @description Git commit-msg hook. Runs the commit-msg hooks in
+# .pre-commit-config.yaml on the message, inside the Nix dev shell.
+# @arg $1 message_file path to the file holding the message, as git passes it
+# @stderr the usage line when the argument count is wrong
+# @exitcode 0 every hook passed
+# @exitcode 2 the argument count is wrong, or the dev shell cannot run
+# @exitcode * otherwise the status of pre-commit or of .dev/in-devshell.sh; the
+#   commit is aborted
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'bash 4.4+ required' >&2
+  exit 2
+fi
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+trap 'printf "error: line %s (exit %s): %s\n" "${LINENO}" "$?" "${BASH_COMMAND}" >&2' ERR
+
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+readonly SCRIPT_PATH
+SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
+readonly SCRIPT_DIR
+REPO_ROOT="$(dirname -- "${SCRIPT_DIR}")"
+readonly REPO_ROOT
+
+if (($# != 1)); then
+  printf 'usage: %s <message-file>\n' "${0##*/}" >&2
+  exit 2
+fi
+readonly MESSAGE_FILE="$1"
+
+exec "${REPO_ROOT}/.dev/in-devshell.sh" pre-commit run --hook-stage commit-msg --commit-msg-filename "${MESSAGE_FILE}"

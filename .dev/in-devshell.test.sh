@@ -61,8 +61,8 @@ declare -a nix_args=()
 # @description Install the stubs in tmp_root/bin. `nix` writes its arguments,
 # one per line, to nix-args, its GIT_* and IN_DEVSHELL variables to nix-env, and
 # its SHLVL to nix-shlvl, then exits with STUB_STATUS. bash raises SHLVL as it
-# starts, so the stub reads the value it was given from /proc. `tool` writes its arguments to tool-args and
-# exits with STUB_STATUS.
+# starts, so the stub reads the value it was given from /proc. `tool` writes
+# its arguments to tool-args and exits with STUB_STATUS.
 # @noargs
 function write_stubs() {
   cat > "${tmp_root}/bin/nix" << STUB
@@ -217,7 +217,7 @@ function main() {
   expect_refusal 'no command exits 2' 'usage: '
 
   run_wrapper "${repo}" "${stub_path}" '' tool a 'b c'
-  expect_equal "enters this repo's flake hermetically: starts with develop, the repo, a wiped environment, and no dirty-tree warning" \
+  expect_equal "enters this repo's flake hermetically: starts with develop, the repo, and its flags" \
     "${EXIT_OK}"$'\n'"develop"$'\n'"${repo}"$'\n--ignore-environment\n--no-warn-dirty' \
     "${status}"$'\n'"$(printf '%s\n' "${nix_args[@]:0:4}")"
   expect_equal "enters this repo's flake hermetically: ends with the command, its arguments intact" \

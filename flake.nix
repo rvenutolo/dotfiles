@@ -54,6 +54,14 @@
             inherit packages;
             # Read by .dev/check-devshell.sh.
             DEV_SHELL_BIN_DIRS = pkgs.lib.makeBinPath packages;
+            # git runs the tracked hooks only once core.hooksPath names them.
+            shellHook = ''
+              if hooks_repo_root="$(git rev-parse --show-toplevel 2> /dev/null)" \
+                && [[ -x "''${hooks_repo_root}/.dev/activate-githooks.sh" ]]; then
+                "''${hooks_repo_root}/.dev/activate-githooks.sh" \
+                  || printf 'warning: could not activate the tracked git hooks\n' >&2
+              fi
+            '';
           };
         }
       );
