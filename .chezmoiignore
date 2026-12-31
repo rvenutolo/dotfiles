@@ -5,6 +5,7 @@ age.key.ENCRYPTED
 docs
 flake.lock
 flake.nix
+result
 {{- /*
   App-written state living beside managed config in an exact_ directory. exact_
   removes every unmanaged entry, so runtime files the app owns must be ignored
