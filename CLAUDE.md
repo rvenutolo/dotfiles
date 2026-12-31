@@ -282,11 +282,12 @@ Full reference: https://www.chezmoi.io/reference/templates/variables/
   the preset's tool-pin manager also reports as `custom.regex`, and a CI tool
   pin keeps the 7-day wait.
 
-  The lint job checks the commit message lengths of a pull request, then runs
-  `chezmoi init`, `pre-commit run --all-files`, and `gitleaks git` over the
-  whole history through `.dev/in-devshell.sh`, as a local commit does, so both
-  judge alike. The history scan exists because the gitleaks hook reads staged
-  changes, and a CI checkout has none.
+  The lint job checks the commit message lengths of a pull request, runs
+  `chezmoi init`, checks that the dev shell activated the git hooks, then runs
+  `pre-commit run --all-files` and `gitleaks git` over the whole history. It
+  runs those tools through `.dev/in-devshell.sh`, as a local commit does, so
+  both judge alike. The history scan exists because the gitleaks hook reads
+  staged changes, and a CI checkout has none.
 
   The render jobs put the flake's `chezmoi` on `PATH` and otherwise run outside
   the dev shell, because they imitate a host.
