@@ -46,11 +46,15 @@ readonly KEPT_NAME='kept'
 readonly UNLISTED_NAME='unlisted'
 readonly UNINSTALLED_NAME='uninstalled'
 readonly OUTSIDE_FILE='outside-file'
-# The capabilities the wrapping cases apply, the mode of the stub setcap, and
-# the first bytes of the fake ELF binary.
+# The capabilities the wrapping cases apply, the mode of the stub setcap, the
+# first bytes of the fake ELF binary, and how log writes the INFO, WARN, and
+# ERROR levels.
 readonly TEST_CAPS='cap_net_raw+eip'
 readonly STUB_MODE='755'
 readonly ELF_HEADER=$'\x7fELF'
+readonly INFO_FIELD='INFO  '
+readonly WARN_FIELD='WARN  '
+readonly ERROR_FIELD='ERROR '
 
 # Set once the self-test makes its scratch directory; the EXIT trap removes it.
 self_test_root=''
@@ -487,7 +491,7 @@ function self_test() {
   rmdir -- "${dir}/profile/bin"
   capture prune_wrappers "${dir}/wrappers" "${dir}/profile/bin" "${KEPT_NAME}"
   check 'missing profile bin dir: exits 0 with one WARN line naming it' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  "*"${dir}/profile/bin"* && "${output}" != *$'\n'* ]] \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${WARN_FIELD}"*"${dir}/profile/bin"* && "${output}" != *$'\n'* ]] \
       && printf '%s' 'true')"
   check 'missing profile bin dir: prunes nothing' \
     "$([[ "$(entry_count "${dir}/wrappers")" -eq 4 ]] && printf '%s' 'true')"
@@ -501,7 +505,7 @@ function self_test() {
   rm --force -- "${dir}/profile/bin/${KEPT_NAME}"
   run_apply_caps "${dir}"
   check 'not installed: exits 0 with an INFO skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"INFO  skip ${KEPT_NAME} (not installed)"* ]] && printf '%s' 'true')"
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${INFO_FIELD}skip ${KEPT_NAME} (not installed)"* ]] && printf '%s' 'true')"
   check 'not installed: nothing wrapped' \
     "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
 
@@ -512,7 +516,7 @@ function self_test() {
   ln --symbolic -- "${dir}/outside" "${dir}/profile/bin/${KEPT_NAME}"
   run_apply_caps "${dir}"
   check 'target not a file, stale wrapper: exits 0 with the WARN skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${WARN_FIELD}skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
       && printf '%s' 'true')"
   check 'target not a file, stale wrapper: wrapper and stamp removed and logged' \
     "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
@@ -527,7 +531,7 @@ function self_test() {
   printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
   run_apply_caps "${dir}"
   check 'non-ELF target, stale wrapper: exits 0 with the WARN skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${WARN_FIELD}skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
       && printf '%s' 'true')"
   check 'non-ELF target, stale wrapper: wrapper and stamp removed and logged' \
     "$([[ "$(wrapper_gone "${dir}" "${KEPT_NAME}")" == 'true'
@@ -542,7 +546,7 @@ function self_test() {
   ln --symbolic -- "${dir}/outside" "${dir}/profile/bin/${KEPT_NAME}"
   run_apply_caps "${dir}"
   check 'target not a file: exits 0 with a WARN skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${WARN_FIELD}skip ${KEPT_NAME} (target ${dir}/outside missing)"* ]] \
       && printf '%s' 'true')"
   check 'target not a file: nothing wrapped' \
     "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
@@ -552,7 +556,7 @@ function self_test() {
   printf '#!/bin/sh\n' > "${dir}/outside/elf-binary"
   run_apply_caps "${dir}"
   check 'non-ELF target: exits 0 with a WARN skip' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"WARN  skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${WARN_FIELD}skip ${KEPT_NAME} ("*'is not an ELF binary'* ]] \
       && printf '%s' 'true')"
   check 'non-ELF target: nothing wrapped' \
     "$([[ ! -e "${dir}/wrappers/${KEPT_NAME}" && ! -s "${STUB_SETCAP_LOG}" ]] && printf '%s' 'true')"
@@ -577,7 +581,7 @@ function self_test() {
   STUB_SETCAP_VERIFY_EXIT=0
   run_apply_caps "${dir}"
   check 'current wrapper: exits 0 with an INFO up to date' \
-    "$([[ "${rc}" -eq 0 && "${output}" == *"INFO  ${KEPT_NAME} up to date"* ]] && printf '%s' 'true')"
+    "$([[ "${rc}" -eq 0 && "${output}" == *"${INFO_FIELD}${KEPT_NAME} up to date"* ]] && printf '%s' 'true')"
   check 'current wrapper: setcap only verifies' \
     "$([[ "$(< "${STUB_SETCAP_LOG}")" == "-v ${TEST_CAPS} ${dir}/wrappers/${KEPT_NAME}" ]] && printf '%s' 'true')"
 
@@ -630,19 +634,19 @@ function self_test() {
   for arg_case in '--selftest' '--help' ''; do
     capture validate_args "${arg_case}"
     check "argument '${arg_case}': exit ${EXIT_USAGE} with one usage line" \
-      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+      "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *"${ERROR_FIELD}usage: "* && "${output}" != *$'\n'* ]] \
         && printf '%s' 'true')"
   done
   capture validate_args "${SELF_TEST_FLAG}" extra
   check "--self-test with an extra argument: exit ${EXIT_USAGE} with one usage line" \
-    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *'ERROR usage: '* && "${output}" != *$'\n'* ]] \
+    "$([[ "${rc}" -eq "${EXIT_USAGE}" && "${output}" == *"${ERROR_FIELD}usage: "* && "${output}" != *$'\n'* ]] \
       && printf '%s' 'true')"
 
   # The suite itself, in capture's background subshell, where its scratch
   # directory cannot be made: it stops before any case runs.
   TMPDIR="${root}/does-not-exist" capture self_test
   check 'self-test with an unwritable TMPDIR: exit 1 with one ERROR line and no ERR trap line' \
-    "$([[ "${rc}" -eq 1 && "${output}" == *"ERROR ${TMP_DIR_ERROR}"* && "${output}" != *'ERROR '*'ERROR '*
+    "$([[ "${rc}" -eq 1 && "${output}" == *"${ERROR_FIELD}${TMP_DIR_ERROR}"* && "${output}" != *"${ERROR_FIELD}"*"${ERROR_FIELD}"*
       && "${output}" != *'error: line'* ]] && printf '%s' 'true')"
 
   if ((failures > 0)); then

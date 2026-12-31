@@ -18,10 +18,11 @@
 # @stderr the diff between expected and actual for any failing case
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
+# @exitcode 2 the suite could not set itself up
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
   printf '%s\n' 'bash 4.4+ required' >&2
-  exit 1
+  exit 2
 fi
 
 set -Eeuo pipefail
@@ -34,9 +35,9 @@ readonly SCRIPT_PATH
 SCRIPT_DIR="$(dirname -- "${SCRIPT_PATH}")"
 readonly SCRIPT_DIR
 # shellcheck source-path=SCRIPTDIR source=log.bash
-source "${SCRIPT_DIR}/log.bash" || exit 1
+source "${SCRIPT_DIR}/log.bash" || exit 2
 # shellcheck source-path=SCRIPTDIR source=suite.bash
-source "${SCRIPT_DIR}/suite.bash" || exit 1
+source "${SCRIPT_DIR}/suite.bash" || exit 2
 readonly CHECKER="${SCRIPT_DIR}/check-pin-digest-provenance.sh"
 # The library the checker sources from beside itself.
 readonly LOG_LIB="${SCRIPT_DIR}/log.bash"
@@ -921,9 +922,13 @@ function case_git_ref_other_directory() {
 # @stderr a `FAIL` line and the checker output for each failing case
 # @exitcode 0 every case passed
 # @exitcode 1 one or more cases failed
+# @exitcode 2 the suite could not set itself up
 function main() {
   trap suite::cleanup EXIT
-  tmp_root="$(mktemp --directory)"
+  if ! tmp_root="$(mktemp --directory)"; then
+    log::err 'cannot create a temp directory'
+    exit "${EXIT_CANNOT_RUN}"
+  fi
   # Git exports GIT_DIR, GIT_INDEX_FILE and friends to hooks, and this suite
   # runs as a pre-commit hook. Inherited, they make every `git -C <scratch>`
   # below act on the real repository instead: `git init` re-initialises it as
@@ -991,7 +996,7 @@ function main() {
 
 if [[ ! -x "${CHECKER}" ]]; then
   log::err "checker not executable: ${CHECKER}"
-  exit 1
+  exit "${EXIT_CANNOT_RUN}"
 fi
 
 main "$@"
