@@ -32,6 +32,15 @@ jobs:
           mkdir --parents "$(dirname "$HOME/.local/share/chezmoi")"
           ln --symbolic "$GITHUB_WORKSPACE" "$HOME/.local/share/chezmoi"
           .dev/in-devshell.sh chezmoi init
+      - name: Check that the dev shell activated the git hooks
+        # Entering the shell is all that turns the tracked hooks on in a clone.
+        # If its shellHook broke, new clones would run no hooks, silently.
+        run: |
+          hooks_path="$(git config --get core.hooksPath || true)"
+          if [[ "${hooks_path}" != '.githooks' ]]; then
+            echo "core.hooksPath is '${hooks_path:-unset}', not '.githooks'" >&2
+            exit 1
+          fi
       - name: Run pre-commit
         run: .dev/in-devshell.sh pre-commit run --all-files --show-diff-on-failure --color=always
       - name: Scan the history for secrets
