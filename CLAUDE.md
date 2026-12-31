@@ -519,6 +519,14 @@ shortcut). It skips chezmoi `symlink_` sources, and under `CI=true` it skips,
 with a warning, templates that call the `decrypt` template function. It exits 2
 when git fails, a file cannot be read or rendered, or no shell file is found.
 
+### Nix dev shell
+
+- `.dev/in-devshell.sh <command> [args...]` runs a command inside the dev shell
+  that `flake.nix` defines, with `flake.lock` as the version pin. The
+  environment is wiped except for a short list of variables, so a tool the flake
+  does not declare is missing instead of coming from the host. It exits with the
+  command's status, or 2 when no command is given or `nix` is missing.
+
 ### Shared libraries in `.dev/`
 
 - `.dev/log.bash` holds the logging functions (`log::info`, `log::warn`,
@@ -635,7 +643,9 @@ than by the repo they come from:
   encrypted list, so it runs in CI and never decrypts, and runs it against a
   stub `resolvectl`. `symlink-target-scripts-test` runs
   `.dev/symlink-target-scripts.test.sh`, which runs the micro buffers and AWS
-  cache directory scripts under a scratch `HOME`. These are the
+  cache directory scripts under a scratch `HOME`. `in-devshell-test` runs
+  `.dev/in-devshell.test.sh`, the suite for the Nix dev shell wrapper, with a
+  stub `nix`. These are the
   repo's own tests, not third-party linters; a change to any of these scripts
   that breaks its suite fails the commit.
 

@@ -117,6 +117,12 @@ repos:
         language: system
         files: ^\.dev/[^/]*\.(bash|sh)$
         pass_filenames: false
+      - id: in-devshell-test
+        name: in-devshell wrapper test suite
+        entry: .dev/in-devshell.test.sh
+        language: system
+        files: ^(\.dev/(log|suite)\.bash|\.dev/in-devshell(\.test)?\.sh)$
+        pass_filenames: false
       - id: check-paths-test
         name: check-paths test suite
         entry: .dev/check-paths.test.sh
