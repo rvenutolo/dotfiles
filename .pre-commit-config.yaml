@@ -1,3 +1,8 @@
+# Hook types that installing without --hook-type sets up.
+default_install_hook_types: [pre-commit, commit-msg]
+# A hook without `stages` would otherwise run at commit-msg too, on the message
+# file.
+default_stages: [pre-commit]
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
@@ -94,6 +99,18 @@ repos:
         entry: 'templates stay mode 644; run chmod -x and git update-index --chmod=-x on'
         files: '\.tmpl$'
         types: [executable]
+      - id: check-commit-message-length
+        name: limit the commit message length
+        # The CI lint job runs the same script over a pull request's commits.
+        language: system
+        entry: .dev/check-commit-message-length.sh --file
+        stages: [commit-msg]
+      - id: check-commit-message-length-test
+        name: commit message length test suite
+        entry: .dev/check-commit-message-length.test.sh
+        language: system
+        files: ^(\.dev/check-commit-message-length(\.test)?\.sh|\.pre-commit-config\.yaml)$
+        pass_filenames: false
       - id: check-paths-test
         name: check-paths test suite
         entry: .dev/check-paths.test.sh

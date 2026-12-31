@@ -567,12 +567,22 @@ than by the repo they come from:
 - **Supply chain** — `no-unpinned-actions`, `no-unpinned-precommit-revs` and
   `check-renovate-digests` keep actions, `rev:`s and externals on commit SHAs
   with a `# renovate:` comment.
+- **Commit messages** — `check-commit-message-length` rejects a message over 200
+  lines, which is a drafting accident rather than prose. It is the only
+  `commit-msg` hook: `default_stages: [pre-commit]` keeps the others from
+  running on the message file. A clone needs `pre-commit-install` rerun to gain
+  a hook type it was not installed with. On a pull request the CI lint job runs
+  `.dev/check-commit-message-length.sh --range` over the PR's commits, which
+  covers clones without the hook; that is why its checkout uses
+  `fetch-depth: 0`.
 - **CI plumbing** — `actionlint` and `renovate-config-validator` (see below;
   nothing else validates either file).
 - **Local test suites** — `pin-digest-provenance-test` runs
   `.dev/check-pin-digest-provenance.test.sh`, `check-paths-test` runs
   `.dev/check-paths.test.sh`, `lint-bash-test` runs `.dev/lint-bash.test.sh`,
   `check-renovate-digests-test` runs `.dev/check-renovate-digests.test.sh`,
+  `check-commit-message-length-test` runs
+  `.dev/check-commit-message-length.test.sh`,
   and `xdg-defaults-self-test`,
   `pre-commit-hooks-self-test`, `claude-config-apply-self-test`, and
   `atuin-import-self-test` run the `--self-test` tables built into

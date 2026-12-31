@@ -26,6 +26,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit message check below reads every commit of the PR.
+          fetch-depth: 0
+      - name: Check commit message lengths
+        # On a pull request HEAD is GitHub's test merge: its first parent is
+        # the base branch and its second is the PR's head.
+        if: github.event_name == 'pull_request'
+        run: .dev/check-commit-message-length.sh --range HEAD^1 HEAD^2
       - name: Install chezmoi
         run: |
           mkdir --parents "$HOME/.local/bin"
